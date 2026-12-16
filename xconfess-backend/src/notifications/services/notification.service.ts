@@ -37,7 +37,25 @@ interface ChannelPreferences {
  * queue - but the set is the documented extension point for any future
  * type that must deliver regardless of preference.
  */
-export const SECURITY_NOTIFICATION_TYPES = new Set<string>([]);
+/**
+ * Issue #2556: queue-only email type for critical account-security notices
+ * (new-device sign-in, 2FA or recovery-code changes, ...). It is never
+ * persisted as an in-app `Notification`, so it needs no enum migration.
+ */
+export const SECURITY_ALERT_NOTIFICATION_TYPE = 'security_alert';
+
+export const SECURITY_NOTIFICATION_TYPES = new Set<string>([
+  SECURITY_ALERT_NOTIFICATION_TYPE,
+]);
+
+/**
+ * Issue #2556: explicit policy hook for critical security notices. These
+ * are delivered regardless of user preferences, quiet hours, or a
+ * preference change made after the job was queued.
+ */
+export function isCriticalSecurityNotification(type: string): boolean {
+  return SECURITY_NOTIFICATION_TYPES.has(type);
+}
 
 @Injectable()
 export class NotificationService {
@@ -81,7 +99,9 @@ export class NotificationService {
     }
 
     const userId = payload?.userId || payload?.recipientId;
-    if (userId) {
+    // Critical security notices skip the enqueue-time preference gate too
+    // (#2556); the worker applies the same explicit bypass at pickup.
+    if (userId && !isCriticalSecurityNotification(type)) {
       const canDeliver = await this.shouldDeliverEmail(userId, type);
       if (!canDeliver) {
         this.appLogger.warn(
@@ -159,22 +179,26 @@ export class NotificationService {
    *     this queue, so they are unaffected either way; this bypass is
    *     the documented hook for future types that do flow through the
    *     queue.
-   *   - `inApp` delegates to `shouldDeliverRealtime` and `email` to
-   *     `shouldDeliverEmail` so the per-channel semantics stay in one
-   *     place.
+   *   - `inApp` and `email` share the per-channel rules used by
+   *     `shouldDeliverRealtime` / `shouldDeliverEmail`, so the semantics
+   *     stay in one place.
+   *   - Issue #2556: unlike `shouldDeliver*`, a failed preference lookup
+   *     here is NOT treated as "disabled". It throws, so a worker that
+   *     calls this at pickup leaves the job retryable instead of silently
+   *     dropping a notification the user may still want.
    */
   async shouldDispatch(
     userId: string,
     type: string,
     channel: 'inApp' | 'email',
   ): Promise<boolean> {
-    if (SECURITY_NOTIFICATION_TYPES.has(type)) {
+    if (isCriticalSecurityNotification(type)) {
       return true;
     }
     if (channel === 'email') {
-      return this.shouldDeliverEmail(userId, type);
+      return this.evaluateEmailPreference(userId, type);
     }
-    return this.shouldDeliverRealtime(userId, type);
+    return this.evaluateRealtimePreference(userId, type);
   }
 
   /**
@@ -183,22 +207,30 @@ export class NotificationService {
    */
   async shouldDeliverRealtime(userId: string, type: string): Promise<boolean> {
     try {
-      const preference = await this.getUserPreference(userId);
-      if (!preference.enableInAppNotifications) return false;
-
-      const channelPrefs = await this.getUserChannelPreferences(
-        userId,
-        type as NotificationType,
-      );
-      if (channelPrefs && !channelPrefs.inApp) return false;
-
-      if (this.isQuietHours(preference)) return false;
-      if (await this.isQuietHoursForUser(userId)) return false;
-
-      return true;
+      return await this.evaluateRealtimePreference(userId, type);
     } catch {
       return false;
     }
+  }
+
+  /** Realtime preference rules; throws if preferences cannot be loaded. */
+  private async evaluateRealtimePreference(
+    userId: string,
+    type: string,
+  ): Promise<boolean> {
+    const preference = await this.getUserPreference(userId);
+    if (!preference.enableInAppNotifications) return false;
+
+    const channelPrefs = await this.getUserChannelPreferences(
+      userId,
+      type as NotificationType,
+    );
+    if (channelPrefs && !channelPrefs.inApp) return false;
+
+    if (this.isQuietHours(preference)) return false;
+    if (await this.isQuietHoursForUser(userId)) return false;
+
+    return true;
   }
 
   /**
@@ -207,34 +239,42 @@ export class NotificationService {
    */
   async shouldDeliverEmail(userId: string, type: string): Promise<boolean> {
     try {
-      const preference = await this.getUserPreference(userId);
-      if (!preference.enableEmailNotifications || !preference.emailAddress) {
-        return false;
-      }
-
-      if (
-        type === NotificationType.NEW_MESSAGE &&
-        !preference.emailNewMessage
-      ) {
-        return false;
-      }
-      if (
-        type === NotificationType.MESSAGE_BATCH &&
-        !preference.emailMessageBatch
-      ) {
-        return false;
-      }
-
-      const channelPrefs = await this.getUserChannelPreferences(
-        userId,
-        type as NotificationType,
-      );
-      if (channelPrefs && !channelPrefs.email) return false;
-
-      return true;
+      return await this.evaluateEmailPreference(userId, type);
     } catch {
       return false;
     }
+  }
+
+  /** Email preference rules; throws if preferences cannot be loaded. */
+  private async evaluateEmailPreference(
+    userId: string,
+    type: string,
+  ): Promise<boolean> {
+    const preference = await this.getUserPreference(userId);
+    if (!preference.enableEmailNotifications || !preference.emailAddress) {
+      return false;
+    }
+
+    if (
+      type === NotificationType.NEW_MESSAGE &&
+      !preference.emailNewMessage
+    ) {
+      return false;
+    }
+    if (
+      type === NotificationType.MESSAGE_BATCH &&
+      !preference.emailMessageBatch
+    ) {
+      return false;
+    }
+
+    const channelPrefs = await this.getUserChannelPreferences(
+      userId,
+      type as NotificationType,
+    );
+    if (channelPrefs && !channelPrefs.email) return false;
+
+    return true;
   }
 
   async createNotification(

@@ -4,7 +4,10 @@ import { Job, JobsOptions, Queue, UnrecoverableError } from 'bullmq';
 import { createHash, randomUUID } from 'node:crypto';
 import type Redis from 'ioredis';
 import { EmailNotificationService } from '../services/email-notification.service';
-import { NotificationService } from '../services/notification.service';
+import {
+  isCriticalSecurityNotification,
+  NotificationService,
+} from '../services/notification.service';
 import { NotificationType } from '../entities/notification.entity';
 import { AppLogger } from '../../logger/logger.service';
 
@@ -110,24 +113,57 @@ export class NotificationProcessor extends WorkerHost {
         jobName: job.name,
       });
 
-      // Issue #2128: re-check the preference gate at pickup. A user who
-      // disabled email between enqueue and processing must not receive
-      // the email just because the enqueue-time check said yes.
-      const allowed = await this.notificationService.shouldDispatch(
-        job.data.userId,
-        job.data.type,
-        'email',
-      );
-      if (!allowed) {
-        this.logger.log(
-          `Skipping notification job ${job.id}: preference disabled at pickup (userId=${job.data.userId} type=${job.data.type})`,
+      // Issue #2128 / #2556: the user's *current* preference decides, not
+      // the one in force when the job was queued. The gate runs on every
+      // attempt (first pickup, BullMQ retries and DLQ replays), before any
+      // delivery side effect, so a preference turned off between enqueue
+      // and a retry is honoured too.
+      if (isCriticalSecurityNotification(job.data.type)) {
+        // Critical security notices are delivered regardless of preferences.
+        this.appLogger.incrementCounter(
+          'notification_preference_bypassed_total',
+          1,
+          {
+            queue: NOTIFICATION_QUEUE,
+            notificationType: job.data.type,
+            reason: 'critical_security_notice',
+          },
         );
-        this.appLogger.incrementCounter('notification_delivery_skipped_total', 1, {
-          queue: NOTIFICATION_QUEUE,
-          notificationType: job.data.type,
-          reason: 'preference_disabled_at_pickup',
-        });
-        return;
+      } else {
+        let allowed: boolean;
+        try {
+          allowed = await this.notificationService.shouldDispatch(
+            job.data.userId,
+            job.data.type,
+            'email',
+          );
+        } catch (err) {
+          // A preference lookup failure must not drop the job silently, nor
+          // deliver against a preference we could not read: keep it
+          // retryable. Only the error class is logged (no query text).
+          this.appLogger.incrementCounter(
+            'notification_preference_check_failed_total',
+            1,
+            { queue: NOTIFICATION_QUEUE, notificationType: job.data.type },
+          );
+          this.logger.warn(
+            `Preference check failed for notification job ${job.id}; will retry (${
+              err instanceof Error ? err.name : 'UnknownError'
+            })`,
+          );
+          throw new Error('Notification preference lookup failed');
+        }
+        if (!allowed) {
+          this.logger.log(
+            `Skipping notification job ${job.id}: preference disabled at pickup (userId=${job.data.userId} type=${job.data.type})`,
+          );
+          this.appLogger.incrementCounter('notification_delivery_skipped_total', 1, {
+            queue: NOTIFICATION_QUEUE,
+            notificationType: job.data.type,
+            reason: 'preference_disabled_at_pickup',
+          });
+          return;
+        }
       }
 
       const startedAt = Date.now();
