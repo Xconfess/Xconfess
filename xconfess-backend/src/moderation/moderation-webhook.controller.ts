@@ -28,6 +28,10 @@ import { AuditActionType } from '../audit-log/audit-log.entity';
 import { CacheService } from '../cache/cache.service';
 import { ConfessionCacheKeys } from '../cache/cache-namespace';
 import { ModerationWebhookEventStore } from './moderation-webhook-event.store';
+import {
+  evaluateWebhookTimestamp,
+  resolveWebhookReplayPolicy,
+} from './moderation-webhook-replay-policy';
 
 interface WebhookPayload {
   eventId: string;
@@ -45,33 +49,7 @@ interface WebhookPayload {
  */
 const EVENT_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
 
-/** Unix seconds, digits only (rejects "1e9", " 12", "12.5", ...). */
-const UNIX_SECONDS_PATTERN = /^\d{1,12}$/;
-
-/** Bounds for WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS. */
-const MIN_TOLERANCE_SECONDS = 30;
-const MAX_TOLERANCE_SECONDS = 900;
-const DEFAULT_TOLERANCE_SECONDS = 300;
-
-/** Signatures dated in the future are only accepted within this clock skew. */
-const DEFAULT_MAX_CLOCK_SKEW_SECONDS = 60;
-
-/** Processed event IDs are kept at least this long (and >= 2x tolerance). */
-const DEFAULT_EVENT_RETENTION_HOURS = 72;
 const PRUNE_INTERVAL_MS = 10 * 60 * 1000;
-
-function clampNumber(
-  raw: unknown,
-  fallback: number,
-  min: number,
-  max: number,
-): number {
-  const value = Number(raw);
-  if (raw === undefined || raw === null || raw === '' || !Number.isFinite(value)) {
-    return fallback;
-  }
-  return Math.min(max, Math.max(min, value));
-}
 
 /** SHA-256 HMACs are rendered as 64 lowercase/uppercase hex characters. */
 const HMAC_SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/i;
@@ -149,34 +127,14 @@ export class ModerationWebhookController {
     @Optional() private readonly cacheService?: CacheService,
   ) {
     this.webhookSecret = this.configService.get<string>('WEBHOOK_SECRET', '');
-    // Bounded so a misconfiguration cannot open an unbounded replay window.
-    this.timestampToleranceSeconds = clampNumber(
-      this.configService.get('WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS'),
-      DEFAULT_TOLERANCE_SECONDS,
-      MIN_TOLERANCE_SECONDS,
-      MAX_TOLERANCE_SECONDS,
+    // Issue #2557: the timestamp/replay policy is bounded and documented in
+    // moderation-webhook-replay-policy.ts.
+    const policy = resolveWebhookReplayPolicy((key) =>
+      this.configService.get(key),
     );
-    this.maxClockSkewSeconds = Math.min(
-      this.timestampToleranceSeconds,
-      clampNumber(
-        this.configService.get('WEBHOOK_MAX_CLOCK_SKEW_SECONDS'),
-        DEFAULT_MAX_CLOCK_SKEW_SECONDS,
-        0,
-        MAX_TOLERANCE_SECONDS,
-      ),
-    );
-    // Event IDs must outlive the window in which a signature is still fresh,
-    // otherwise a captured delivery could be replayed after its row expired.
-    const retentionHours = clampNumber(
-      this.configService.get('WEBHOOK_EVENT_RETENTION_HOURS'),
-      DEFAULT_EVENT_RETENTION_HOURS,
-      1,
-      24 * 90,
-    );
-    this.eventRetentionMs = Math.max(
-      retentionHours * 3600 * 1000,
-      this.timestampToleranceSeconds * 2 * 1000,
-    );
+    this.timestampToleranceSeconds = policy.toleranceSeconds;
+    this.maxClockSkewSeconds = policy.maxClockSkewSeconds;
+    this.eventRetentionMs = policy.eventRetentionMs;
   }
 
   @Post('results')
@@ -212,64 +170,41 @@ export class ModerationWebhookController {
     }
 
     // ─── 3. Validate timestamp freshness ────────────────────────────────
-    const sigTimestamp = UNIX_SECONDS_PATTERN.test(parsed.timestamp)
-      ? Number(parsed.timestamp)
-      : NaN;
-    if (isNaN(sigTimestamp) || sigTimestamp <= 0) {
-      this.auditReject(
-        correlationId,
-        payload,
-        'invalid_timestamp',
-        'Invalid timestamp in signature header',
-      );
-      throw new BadRequestException('Malformed payload: invalid timestamp');
-    }
-
-    const nowMs = Date.now();
-    const skewSeconds = (sigTimestamp * 1000 - nowMs) / 1000;
-    if (skewSeconds > this.maxClockSkewSeconds) {
-      this.auditReject(
-        correlationId,
-        payload,
-        'future_timestamp',
-        `Webhook timestamp is ${Math.round(skewSeconds)}s in the future`,
-      );
-      throw new UnauthorizedException('Webhook timestamp is in the future');
-    }
-
-    const ageSeconds = (nowMs - sigTimestamp * 1000) / 1000;
-    if (ageSeconds > this.timestampToleranceSeconds) {
-      // Audit stale webhook attempt
+    // Issue #2557: a stale or future delivery is rejected *before* the
+    // signature is verified, so nothing from it is persisted: unverified
+    // payloads must never reach the moderation log.
+    const verdict = evaluateWebhookTimestamp(parsed.timestamp, Date.now(), {
+      toleranceSeconds: this.timestampToleranceSeconds,
+      maxClockSkewSeconds: this.maxClockSkewSeconds,
+    });
+    if (!verdict.ok) {
+      if (verdict.reason === 'invalid_timestamp') {
+        this.auditReject(
+          correlationId,
+          payload,
+          'invalid_timestamp',
+          'Invalid timestamp in signature header',
+        );
+        throw new BadRequestException('Malformed payload: invalid timestamp');
+      }
+      if (verdict.reason === 'future_timestamp') {
+        this.auditReject(
+          correlationId,
+          payload,
+          'future_timestamp',
+          `Webhook timestamp is ${verdict.offsetSeconds}s in the future`,
+        );
+        throw new UnauthorizedException('Webhook timestamp is in the future');
+      }
       this.auditReject(
         correlationId,
         payload,
         'stale_timestamp',
-        `Webhook timestamp too old (${Math.round(ageSeconds)}s)`,
+        `Webhook timestamp too old (${Math.abs(verdict.offsetSeconds ?? 0)}s)`,
       );
-
-      try {
-        await this.moderationRepoService.syncWebhookResult({
-          confessionId: payload.confessionId ?? '',
-          content: serializedPayload,
-          result: {
-            score: payload.moderationScore ?? 0,
-            flags: (payload.moderationFlags ?? []) as ModerationCategory[],
-            status: payload.moderationStatus ?? ModerationStatus.PENDING,
-            details: payload.details ?? {},
-            requiresReview: false,
-          },
-          deliveryHash: this.buildDeliveryHash(serializedPayload),
-          deliveryTimestamp: payload.timestamp,
-          signatureValid: false,
-          payloadMalformed: false,
-          deliveryStale: true,
-        });
-      } catch (e) {
-        this.logger.error('Failed to audit stale webhook', e as any);
-      }
-
       throw new UnauthorizedException('Stale webhook delivery');
     }
+    const sigTimestamp = verdict.signedAtSeconds;
 
     // ─── 4. Verify timestamped HMAC signature ──────────────────────────
     // The HMAC is computed over "<timestamp>.<payload>" binding timestamp to body
