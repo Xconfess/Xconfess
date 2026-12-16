@@ -10,6 +10,19 @@ import {
   assertValidTransition,
   InvalidModerationTransitionError,
 } from './moderation-state-machine';
+import {
+  assertFreshModerationVersion,
+  ModerationTransitionPreconditions,
+} from './moderation-concurrency';
+
+function nextVersionTimestamp(previous?: Date | null): Date {
+  const now = Date.now();
+  const previousMs =
+    previous instanceof Date && Number.isFinite(previous.getTime())
+      ? previous.getTime()
+      : -Infinity;
+  return new Date(Math.max(now, previousMs + 1));
+}
 
 @Injectable()
 export class ModerationRepositoryService {
@@ -135,17 +148,24 @@ export class ModerationRepositoryService {
     return await this.moderationLogRepo.save(log);
   }
 
-   /**
+  /**
    * Replaces the free-form `updateReview`. Validates the transition against
    * the state machine, persists it, and writes an audit log entry in the
    * same DB transaction so a failed audit write rolls back the state change.
+   *
+   * Issue #2554: `preconditions` carries the state/version the moderator
+   * acted on. They are checked after the row lock is taken, so two racing
+   * moderators are serialized and the loser gets a
+   * `StaleModerationVersionError` (HTTP 409) instead of overwriting the
+   * winner's newer state.
    */
-   async transitionState(
+  async transitionState(
     logId: string,
     nextState: ModerationStatus,
     actor: { id: string; email?: string },
     reason: string,
     notes?: string,
+    preconditions?: ModerationTransitionPreconditions,
   ): Promise<ModerationLog> {
     return this.dataSource.transaction(async (manager: EntityManager) => {
       const repo = manager.getRepository(ModerationLog);
@@ -159,6 +179,11 @@ export class ModerationRepositoryService {
       }
 
       const previousState = log.moderationStatus;
+      const previousUpdatedAt = log.updatedAt;
+
+      // Stale-write guard (#2554): checked under the row lock so the check
+      // and the write below are atomic with respect to other moderators.
+      assertFreshModerationVersion(log, preconditions);
 
       try {
         assertValidTransition(previousState, nextState);
@@ -175,6 +200,10 @@ export class ModerationRepositoryService {
       log.reviewedBy = actor.id;
       log.reviewedAt = new Date();
       if (notes) log.reviewNotes = notes;
+      // The version token must change on every transition, even when two
+      // writes land within the same millisecond, so stamp it explicitly and
+      // keep it strictly increasing.
+      log.updatedAt = nextVersionTimestamp(previousUpdatedAt);
 
       const saved = await repo.save(log);
 
