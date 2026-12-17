@@ -4,6 +4,8 @@ import {
   assertValidTransition,
   getAllowedNextStates,
   InvalidModerationTransitionError,
+  isTerminalModerationState,
+  TerminalModerationTransitionError,
 } from './moderation-state-machine';
 
 describe('moderation state machine', () => {
@@ -13,10 +15,17 @@ describe('moderation state machine', () => {
     [ModerationStatus.FLAGGED, ModerationStatus.RESOLVED],
     [ModerationStatus.FLAGGED, ModerationStatus.HIDDEN],
     [ModerationStatus.ESCALATED, ModerationStatus.RESOLVED],
-    [ModerationStatus.HIDDEN, ModerationStatus.RESOLVED],
-    [ModerationStatus.REJECTED, ModerationStatus.PENDING],
+    [ModerationStatus.FLAGGED, ModerationStatus.REJECTED],
   ])('allows %s -> %s', (from, to) => {
     expect(() => assertValidTransition(from, to)).not.toThrow();
+  });
+
+  it.each([
+    [ModerationStatus.HIDDEN, ModerationStatus.RESOLVED],
+    [ModerationStatus.REJECTED, ModerationStatus.PENDING],
+    [ModerationStatus.RESOLVED, ModerationStatus.FLAGGED],
+  ])('allows an explicit reopen %s -> %s', (from, to) => {
+    expect(() => assertValidTransition(from, to, { allowReopen: true })).not.toThrow();
   });
 
   it.each([
@@ -28,6 +37,23 @@ describe('moderation state machine', () => {
     expect(() => assertValidTransition(from, to)).toThrow(
       InvalidModerationTransitionError,
     );
+  });
+
+  it.each([
+    [ModerationStatus.HIDDEN, ModerationStatus.RESOLVED],
+    [ModerationStatus.REJECTED, ModerationStatus.PENDING],
+    [ModerationStatus.RESOLVED, ModerationStatus.FLAGGED],
+  ])('rejects %s -> %s without an override', (from, to) => {
+    expect(() => assertValidTransition(from, to)).toThrow(
+      TerminalModerationTransitionError,
+    );
+  });
+
+  it('identifies terminal states', () => {
+    expect(isTerminalModerationState(ModerationStatus.RESOLVED)).toBe(true);
+    expect(isTerminalModerationState(ModerationStatus.HIDDEN)).toBe(true);
+    expect(isTerminalModerationState(ModerationStatus.REJECTED)).toBe(true);
+    expect(isTerminalModerationState(ModerationStatus.FLAGGED)).toBe(false);
   });
 
   it('rejects a same-state no-op transition', () => {

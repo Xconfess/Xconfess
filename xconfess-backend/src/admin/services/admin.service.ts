@@ -518,10 +518,12 @@ export class AdminService {
     request?: Request,
   ): Promise<User> {
     if (!Object.values(UserRole).includes(role)) {
+      await this.logRoleChangeDenied(adminId, userId, role, "invalid_role", reason, request);
       throw new BadRequestException("Invalid role");
     }
 
     if (userId === adminId) {
+      await this.logRoleChangeDenied(adminId, userId, role, "self_escalation", reason, request);
       await this.logSecurityEvent(adminId, "ROLE_SELF_ESCALATION_BLOCKED", {
         targetUserId: userId,
         attemptedRole: role,
@@ -545,6 +547,15 @@ export class AdminService {
 
       if (role === UserRole.ADMIN && previousRole !== UserRole.ADMIN) {
         if (!user.is_active) {
+          await this.logRoleChangeDenied(
+            adminId,
+            userId,
+            role,
+            "target_banned",
+            reason,
+            request,
+            manager,
+          );
           throw new BadRequestException("Cannot grant admin to a banned user");
         }
       }
@@ -578,6 +589,45 @@ export class AdminService {
 
       return saved;
     });
+  }
+
+  /**
+   * Records a denied privileged role change with a consistent shape:
+   * actor, action, target, attempted role, outcome and reason. Sensitive
+   * fields (passwords, tokens, confession content) are never included.
+   */
+  private async logRoleChangeDenied(
+    adminId: number,
+    targetUserId: number,
+    attemptedRole: UserRole,
+    denialReason: string,
+    reason?: string,
+    request?: Request,
+    manager?: EntityManager,
+  ): Promise<void> {
+    try {
+      await this.moderationService.logAction(
+        adminId,
+        AuditActionType.ROLE_CHANGE_DENIED,
+        "user",
+        targetUserId.toString(),
+        {
+          actorId: adminId,
+          targetUserId,
+          attemptedRole,
+          outcome: "denied",
+          denialReason,
+          reason: reason || null,
+          requestId: (request as any)?.requestId || null,
+          ipAddress: request?.ip || null,
+        },
+        `Denied role change to ${attemptedRole} for user ${targetUserId}`,
+        request,
+        manager,
+      );
+    } catch (error) {
+      this.logger.warn(`Failed to audit denied role change: ${String(error)}`);
+    }
   }
 
   private async logSecurityEvent(

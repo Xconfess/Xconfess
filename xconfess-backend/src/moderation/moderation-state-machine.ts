@@ -34,9 +34,36 @@ export class InvalidModerationTransitionError extends Error {
   }
 }
 
+export class TerminalModerationTransitionError extends Error {
+  constructor(
+    public readonly from: ModerationStatus,
+    public readonly to: ModerationStatus,
+  ) {
+    super(`Cannot transition out of terminal state ${from} without an override: ${from} -> ${to}`);
+    this.name = 'TerminalModerationTransitionError';
+  }
+}
+
+/** States that end a review and must not be reopened by a normal transition. */
+export const TERMINAL_MODERATION_STATES: ReadonlySet<ModerationStatus> = new Set([
+  ModerationStatus.RESOLVED,
+  ModerationStatus.HIDDEN,
+  ModerationStatus.REJECTED,
+]);
+
+export function isTerminalModerationState(state: ModerationStatus): boolean {
+  return TERMINAL_MODERATION_STATES.has(state);
+}
+
+export interface TransitionOptions {
+  /** Explicitly allow reopening a terminal state (privileged operation). */
+  allowReopen?: boolean;
+}
+
 export function assertValidTransition(
   from: ModerationStatus,
   to: ModerationStatus,
+  options: TransitionOptions = {},
 ): void {
   if (from === to) {
     throw new InvalidModerationTransitionError(from, to);
@@ -44,6 +71,9 @@ export function assertValidTransition(
   const allowed = ALLOWED_TRANSITIONS[from] ?? [];
   if (!allowed.includes(to)) {
     throw new InvalidModerationTransitionError(from, to);
+  }
+  if (isTerminalModerationState(from) && !options.allowReopen) {
+    throw new TerminalModerationTransitionError(from, to);
   }
 }
 

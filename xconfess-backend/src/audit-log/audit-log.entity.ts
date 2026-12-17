@@ -53,6 +53,7 @@ export enum AuditActionType {
   USER_UNBANNED = 'user_unbanned',
   USER_ADMIN_GRANTED = 'user_admin_granted',
   USER_ADMIN_REVOKED = 'user_admin_revoked',
+  ROLE_CHANGE_DENIED = 'role_change_denied',
 
   // Email template rollout actions
   EMAIL_TEMPLATE_DELIVERED = 'email_template_delivered',
