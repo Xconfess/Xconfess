@@ -71,13 +71,36 @@ export const WalletButton: React.FC<WalletButtonProps> = ({
     isReady,
     readinessError,
     disconnect,
+    isTransactionPending,
+    switchNetwork,
   } = wallet;
   const networkInfo = getNetworkInfo(network);
+  const alternativeNetwork =
+    network.toUpperCase() === "PUBLIC_NETWORK" ||
+    network.toUpperCase() === "MAINNET" ||
+    network.toUpperCase() === "PUBLIC"
+      ? "TESTNET_SOROBAN"
+      : "PUBLIC_NETWORK";
+  const pendingNotice = isTransactionPending ? (
+    <div
+      data-testid="pending-transaction-notice"
+      role="status"
+      className="mb-2 rounded-[var(--radius-control)] border border-[var(--warning)]/40 bg-[var(--warning)]/10 px-2 py-1 text-xs text-[var(--warning)]"
+    >
+      Transaction in progress — network and account changes are locked
+    </div>
+  ) : null;
   const handleWalletAction = () => {
+    if (isTransactionPending) return;
     router.push("/wallet");
   };
 
+  const handleSwitchNetwork = () => {
+    switchNetwork(alternativeNetwork);
+  };
+
   const handleLockWallet = () => {
+    if (isTransactionPending) return;
     disconnect();
     setIsDropdownOpen(false);
   };
@@ -93,13 +116,16 @@ export const WalletButton: React.FC<WalletButtonProps> = ({
   // Loading state
   if (isLoading) {
     return (
-      <button
-        disabled
-        className={`flex h-9 max-w-[42vw] items-center gap-2 truncate rounded-[var(--radius-control)] border border-[var(--border)] px-3 text-sm text-[var(--secondary)] ${className}`}
-      >
-        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-        Connecting…
-      </button>
+      <div className={className}>
+        {pendingNotice}
+        <button
+          disabled
+          className="flex h-9 max-w-[42vw] items-center gap-2 truncate rounded-[var(--radius-control)] border border-[var(--border)] px-3 text-sm text-[var(--secondary)]"
+        >
+          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+          Connecting…
+        </button>
+      </div>
     );
   }
 
@@ -107,16 +133,18 @@ export const WalletButton: React.FC<WalletButtonProps> = ({
   if (error && !isConnected) {
     return (
       <div className={`relative group ${className}`}>
+        {pendingNotice}
         <button
           onClick={handleWalletAction}
-          className="flex h-9 max-w-[42vw] items-center gap-2 truncate rounded-[var(--radius-control)] border border-[var(--danger)]/40 px-3 text-sm font-medium text-[var(--danger)] transition-colors hover:bg-[var(--danger)]/10"
-          title={error}
+          disabled={isTransactionPending}
+          className="flex h-9 max-w-[42vw] items-center gap-2 truncate rounded-[var(--radius-control)] border border-[var(--danger)]/40 px-3 text-sm font-medium text-[var(--danger)] transition-colors hover:bg-[var(--danger)]/10 disabled:cursor-not-allowed disabled:opacity-50"
+          title={isTransactionPending ? "Transaction in progress" : error}
         >
           <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
           Connect wallet
         </button>
         <div className="absolute right-0 top-full z-50 mt-2 hidden whitespace-nowrap rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--surface-elevated)] px-2 py-1 text-xs text-[var(--foreground)] shadow-[var(--shadow-popover)] group-hover:block">
-          {error}
+          {isTransactionPending ? "Transaction in progress" : error}
         </div>
       </div>
     );
@@ -126,10 +154,12 @@ export const WalletButton: React.FC<WalletButtonProps> = ({
   if (isConnected && !isReady) {
     return (
       <div className={`relative group ${className}`}>
+        {pendingNotice}
         <button
           onClick={handleLockWallet}
-          className="flex h-9 max-w-[42vw] items-center gap-2 truncate rounded-[var(--radius-control)] border border-[var(--warning)]/40 px-3 text-sm font-medium text-[var(--warning)] transition-colors hover:bg-[var(--warning)]/10"
-          title={readinessError || "Open wallet"}
+          disabled={isTransactionPending}
+          className="flex h-9 max-w-[42vw] items-center gap-2 truncate rounded-[var(--radius-control)] border border-[var(--warning)]/40 px-3 text-sm font-medium text-[var(--warning)] transition-colors hover:bg-[var(--warning)]/10 disabled:cursor-not-allowed disabled:opacity-50"
+          title={isTransactionPending ? "Transaction in progress" : readinessError || "Open wallet"}
         >
           <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
           {readinessError?.includes("network")
@@ -147,6 +177,7 @@ export const WalletButton: React.FC<WalletButtonProps> = ({
   if (isConnected && publicKey) {
     return (
       <div className={`relative ${className}`}>
+        {pendingNotice}
         <button
           onClick={() => setIsDropdownOpen(!isDropdownOpen)}
           aria-haspopup="menu"
@@ -184,6 +215,25 @@ export const WalletButton: React.FC<WalletButtonProps> = ({
                 ></span>
                 {networkInfo.name}
               </div>
+              <button
+                data-testid="network-switch-control"
+                onClick={handleSwitchNetwork}
+                disabled={isTransactionPending}
+                aria-label={`Switch network to ${alternativeNetwork}`}
+                title={
+                  isTransactionPending
+                    ? "Network changes are locked while a transaction is in progress"
+                    : `Switch network to ${alternativeNetwork}`
+                }
+                className="mt-3 w-full rounded-[var(--radius-control)] border border-[var(--border)] px-3 py-2 text-left text-xs text-[var(--secondary)] transition-colors hover:bg-[var(--surface-muted)] disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Switch network
+              </button>
+              {isTransactionPending && (
+                <p className="mt-2 text-xs text-[var(--warning)]">
+                  Finish the current transaction before switching networks.
+                </p>
+              )}
             </div>
 
             {/* Public Key Section */}
@@ -210,7 +260,8 @@ export const WalletButton: React.FC<WalletButtonProps> = ({
             <div className="p-3">
               <button
                 onClick={handleLockWallet}
-                className="w-full rounded-[var(--radius-control)] px-3 py-2 text-left text-sm text-[var(--danger)] transition-colors hover:bg-[var(--danger)]/10"
+                disabled={isTransactionPending}
+                className="w-full rounded-[var(--radius-control)] px-3 py-2 text-left text-sm text-[var(--danger)] transition-colors hover:bg-[var(--danger)]/10 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 Lock wallet
               </button>
@@ -231,12 +282,16 @@ export const WalletButton: React.FC<WalletButtonProps> = ({
 
   // Not connected state
   return (
-    <button
-      onClick={handleWalletAction}
-      className={`flex h-9 max-w-[42vw] items-center truncate rounded-[var(--radius-control)] bg-[var(--primary)] px-3 text-sm font-medium text-white transition-colors hover:bg-[var(--primary-hover)] ${className}`}
-    >
-      Connect wallet
-    </button>
+    <div className={className}>
+      {pendingNotice}
+      <button
+        onClick={handleWalletAction}
+        disabled={isTransactionPending}
+        className="flex h-9 max-w-[42vw] items-center truncate rounded-[var(--radius-control)] bg-[var(--primary)] px-3 text-sm font-medium text-white transition-colors hover:bg-[var(--primary-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+      >
+        Connect wallet
+      </button>
+    </div>
   );
 };
 
