@@ -172,7 +172,12 @@ export class AdminService {
 
     const saved = await this.runInModerationTransaction(async (manager) => {
       const reportRepo = manager.getRepository(Report);
-      const report = await reportRepo.findOne({ where: { id } });
+      // Row lock: concurrent resolutions queue here, so the second one sees RESOLVED and fails
+      // instead of writing a second state change and audit entry.
+      const report = await reportRepo.findOne({
+        where: { id },
+        lock: { mode: "pessimistic_write" },
+      });
 
       if (!report) {
         throw new NotFoundException("Report not found");
@@ -222,7 +227,10 @@ export class AdminService {
   ): Promise<Report> {
     const saved = await this.runInModerationTransaction(async (manager) => {
       const reportRepo = manager.getRepository(Report);
-      const report = await reportRepo.findOne({ where: { id } });
+      const report = await reportRepo.findOne({
+        where: { id },
+        lock: { mode: "pessimistic_write" },
+      });
 
       if (!report) {
         throw new NotFoundException("Report not found");
@@ -270,6 +278,7 @@ export class AdminService {
       // Fetch all requested reports in one query (any status)
       const found = await reportRepo.find({
         where: { id: In(ids) },
+        lock: { mode: "pessimistic_write" },
       });
 
       const foundById = new Map(found.map((r) => [r.id, r]));
