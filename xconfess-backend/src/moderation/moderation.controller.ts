@@ -31,6 +31,7 @@ import {
   TerminalModerationTransitionError,
 } from './moderation-state-machine';
 import { TransitionModerationDto } from './dtos/transition-moderation.dto';
+import { QueryModerationDto } from './dtos/query-moderation.dto';
 
 class TestModerationDto {
   content!: string;
@@ -69,6 +70,12 @@ export class ModerationController {
       Number(limit),
       Number(offset),
     );
+  }
+
+  @Get('queue')
+  @ApiOperation({ summary: 'Browse bounded moderation queue results (Admin only)' })
+  async getQueue(@Query() query: QueryModerationDto) {
+    return this.moderationRepoService.getQueue(query);
   }
 
   @Post('review/:id')

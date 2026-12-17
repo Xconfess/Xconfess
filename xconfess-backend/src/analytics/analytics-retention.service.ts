@@ -24,6 +24,7 @@ export interface RetentionOptions {
   batchSize?: number;
   dryRun?: boolean;
   resumeAfterId?: string;
+  maxBatches?: number;
 }
 
 /**
@@ -50,10 +51,22 @@ export class AnalyticsRetentionService {
    */
   async cleanupOldEvents(options: RetentionOptions = {}): Promise<RetentionCleanupResult> {
     const startTime = Date.now();
-    const retentionDays = options.retentionDays ?? this.getDefaultRetentionDays();
-    const batchSize = options.batchSize ?? this.getDefaultBatchSize();
+    const retentionDays = this.normalizePositiveInteger(
+      options.retentionDays === undefined
+        ? undefined
+        : String(options.retentionDays),
+      this.getDefaultRetentionDays(),
+    );
+    const batchSize = this.normalizePositiveInteger(
+      options.batchSize === undefined ? undefined : String(options.batchSize),
+      this.getDefaultBatchSize(),
+      5000,
+    );
     const dryRun = options.dryRun ?? false;
     const resumeAfterId = options.resumeAfterId ?? null;
+    const maxBatches = this.normalizeMaxBatches(
+      options.maxBatches ?? this.getDefaultMaxBatches(),
+    );
 
     const cutoffDate = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1000);
 
@@ -66,9 +79,10 @@ export class AnalyticsRetentionService {
     let totalDeleted = 0;
     let batchesProcessed = 0;
     let lastProcessedId = resumeAfterId;
+    let isComplete = false;
 
     // Process batches until no more records found
-    while (true) {
+    while (batchesProcessed < maxBatches) {
       const query = this.eventRepository
         .createQueryBuilder('event')
         .where('event.occurredAt < :cutoff', { cutoff: cutoffDate })
@@ -83,6 +97,7 @@ export class AnalyticsRetentionService {
       const batch = await query.getMany();
 
       if (batch.length === 0) {
+        isComplete = true;
         break;
       }
 
@@ -128,7 +143,7 @@ export class AnalyticsRetentionService {
       startedAt: new Date(startTime).toISOString(),
       completedAt: new Date(Date.now()).toISOString(),
       durationMs,
-      isComplete: true,
+      isComplete,
       nextCursor: lastProcessedId ?? undefined,
       config: {
         retentionDays,
@@ -213,11 +228,30 @@ export class AnalyticsRetentionService {
 
   private getDefaultRetentionDays(): number {
     const configured = this.configService.get<string>('ANALYTICS_RETENTION_DAYS');
-    return configured ? parseInt(configured, 10) : 90; // 90 days default
+    return this.normalizePositiveInteger(configured, 365);
   }
 
   private getDefaultBatchSize(): number {
     const configured = this.configService.get<string>('ANALYTICS_CLEANUP_BATCH_SIZE');
-    return configured ? parseInt(configured, 10) : 5000; // 5k records per batch
+    return this.normalizePositiveInteger(configured, 5000, 5000);
+  }
+
+  private getDefaultMaxBatches(): number {
+    const configured = this.configService.get<string>('ANALYTICS_CLEANUP_MAX_BATCHES');
+    return this.normalizePositiveInteger(configured, 100, 100);
+  }
+
+  private normalizeMaxBatches(value: number): number {
+    return this.normalizePositiveInteger(String(value), 100, 100);
+  }
+
+  private normalizePositiveInteger(
+    value: string | undefined,
+    fallback: number,
+    maximum = 3650,
+  ): number {
+    const parsed = value === undefined ? Number.NaN : Number.parseInt(value, 10);
+    if (!Number.isFinite(parsed) || parsed < 1) return fallback;
+    return Math.min(parsed, maximum);
   }
 }

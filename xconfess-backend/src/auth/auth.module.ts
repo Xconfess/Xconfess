@@ -25,6 +25,7 @@ import {
   TwoFactorRecoveryController,
 } from './two-factor-recovery.controller';
 import { createJwtSecretProvider } from './jwt-secret-rotation';
+import { RateLimitGuard } from './guard/rate-limit.guard';
 
 @Module({
   imports: [
@@ -59,6 +60,7 @@ import { createJwtSecretProvider } from './jwt-secret-rotation';
     StepUpGuard,
     OptionalJwtAuthGuard,
     RecoveryCodeService,
+    RateLimitGuard,
   ],
   exports: [
     RecoveryCodeService,
