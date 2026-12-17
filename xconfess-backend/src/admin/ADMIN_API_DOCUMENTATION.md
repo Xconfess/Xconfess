@@ -20,18 +20,29 @@ List all reports with filtering options.
 - `type` (optional): Filter by type (`spam`, `harassment`, `hate_speech`, `inappropriate_content`, `copyright`, `other`)
 - `startDate` (optional): Filter reports created after this date (ISO string)
 - `endDate` (optional): Filter reports created before this date (ISO string)
-- `limit` (optional, default: 50): Number of results per page
-- `offset` (optional, default: 0): Pagination offset
+- `limit` (optional, default: 20, max: 100): Number of results per page. Values above 100 are capped at 100; values that are not positive integers use the default.
+- `cursor` (optional): The `nextCursor` value from the previous page. Omit it for the first page.
 
 **Response:**
 ```json
 {
-  "reports": [...],
-  "total": 100,
-  "limit": 50,
-  "offset": 0
+  "data": [...],
+  "nextCursor": "eyJpZCI6Ii4uLiIsImNyZWF0ZWRBdCI6Ii4uLiIsInRzIjoiLi4uIn0=",
+  "hasMore": true,
+  "hasNextPage": true,
+  "limit": 20
 }
 ```
+
+**Ordering and cursor semantics (consistency while reports change status):**
+
+- Reports come newest first, ordered by `createdAt DESC, id DESC`. Neither key changes after a report is created, and `id` is unique, so the order is total and resolving, dismissing or re-prioritizing a report never moves it.
+- The cursor is opaque. It records the position of the last report on the page: its `id` and its exact stored timestamp, at full microsecond precision. The next page starts strictly after that position, so one walk through the queue never returns a report twice. This holds even if the report the cursor points at has been resolved, dismissed or deleted.
+- Without a `status` filter, every report that exists for the whole walk is returned exactly once, whatever status changes happen between page requests.
+- With a `status` filter (for example `status=pending`), a report that leaves the filter before its page is read (because it was resolved or dismissed) is not returned. A report that matches the filter for the whole walk is returned exactly once. Already-read pages are never shifted, so no other report is skipped because of it. This is the difference from offset pagination, where every report resolved on an earlier page pushes a different, unread report off the next one.
+- Reports created after the walk began sort before the cursor. They appear on the next walk from the first page, not partway through this one.
+- A malformed cursor gets `400 Bad Request` (`cursor must be a valid opaque pagination token.`) instead of silently restarting from the first page. Cursors issued before exact timestamps were added are still accepted.
+- These guarantees are covered by `src/admin/services/admin-report-pagination.pg.spec.ts`, which changes report statuses between page requests against PostgreSQL.
 
 #### GET /api/admin/reports/:id
 Get a specific report by ID.
