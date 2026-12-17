@@ -24,6 +24,19 @@ import {
 } from '../common/entities/outbox-event.entity';
 import { resolveReportSortColumn } from '../common/validation/sort-allowlist';
 
+/**
+ * Duplicate-report policy: a reporter (authenticated user or anonymous
+ * identity) may submit at most one report for a given confession per 24h.
+ * After the cooldown expires a follow-up report is a new, legitimate report.
+ * The window is inclusive-start, exclusive-end and enforced in the same
+ * transaction as the insert so concurrent submissions cannot slip through.
+ */
+export const DUPLICATE_REPORT_COOLDOWN_MS = 24 * 60 * 60 * 1000;
+
+export function duplicateReportCooldownStart(now = Date.now()): Date {
+  return new Date(now - DUPLICATE_REPORT_COOLDOWN_MS);
+}
+
 export const DUPLICATE_REPORT_MESSAGE =
   'You have already reported this confession within the last 24 hours.';
 
@@ -90,7 +103,7 @@ export class ReportsService {
       }
     }
 
-    const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const since = duplicateReportCooldownStart();
 
     return this.reportRepository.manager.transaction(async (manager) => {
       // 1️⃣ Ensure confession exists
