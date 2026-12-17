@@ -10,6 +10,7 @@ import {
   HttpStatus,
   UseGuards,
   BadRequestException,
+  ForbiddenException,
   Req,
   Patch,
 } from '@nestjs/common';
@@ -25,7 +26,10 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { AdminGuard } from '../auth/admin.guard';
 import { AiModerationService, ModerationStatus } from './ai-moderation.service';
 import { ModerationRepositoryService } from './moderation-repository.service';
-import { InvalidModerationTransitionError } from './moderation-state-machine';
+import {
+  InvalidModerationTransitionError,
+  TerminalModerationTransitionError,
+} from './moderation-state-machine';
 import { TransitionModerationDto } from './dtos/transition-moderation.dto';
 
 class TestModerationDto {
@@ -175,6 +179,10 @@ export class ModerationController {
       throw new BadRequestException('Unable to resolve acting admin from request');
     }
 
+    if (dto.allowReopen && !this.canReopen(req)) {
+      throw new ForbiddenException('Reopening a terminal state requires an admin role');
+    }
+
     try {
       return await this.moderationRepoService.transitionState(
         id,
@@ -182,12 +190,21 @@ export class ModerationController {
         actor,
         dto.reason,
         dto.notes,
+        { allowReopen: dto.allowReopen ?? false },
       );
     } catch (err) {
-      if (err instanceof InvalidModerationTransitionError) {
+      if (
+        err instanceof InvalidModerationTransitionError ||
+        err instanceof TerminalModerationTransitionError
+      ) {
         throw new BadRequestException(err.message);
       }
       throw err;
     }
+  }
+
+  private canReopen(req: any): boolean {
+    const role = req.user?.role ?? req.user?.userRole;
+    return role === 'admin' || role === 'superadmin' || role === 'super_admin';
   }
 }

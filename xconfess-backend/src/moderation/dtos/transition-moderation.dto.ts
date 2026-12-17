@@ -1,4 +1,4 @@
-import { IsEnum, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
+import { IsBoolean, IsEnum, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
 import { ModerationStatus } from '../ai-moderation.service';
 
 export class TransitionModerationDto {
@@ -14,4 +14,9 @@ export class TransitionModerationDto {
   @IsString()
   @MaxLength(4000)
   notes?: string;
+
+  /** Required to reopen a resolved, hidden or rejected item. Admin role only. */
+  @IsOptional()
+  @IsBoolean()
+  allowReopen?: boolean;
 }

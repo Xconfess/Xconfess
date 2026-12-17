@@ -9,6 +9,8 @@ import { QueryModerationDto } from './dtos/query-moderation.dto';
 import {
   assertValidTransition,
   InvalidModerationTransitionError,
+  TerminalModerationTransitionError,
+  TransitionOptions,
 } from './moderation-state-machine';
 
 @Injectable()
@@ -146,6 +148,7 @@ export class ModerationRepositoryService {
     actor: { id: string; email?: string },
     reason: string,
     notes?: string,
+    options: TransitionOptions = {},
   ): Promise<ModerationLog> {
     return this.dataSource.transaction(async (manager: EntityManager) => {
       const repo = manager.getRepository(ModerationLog);
@@ -161,9 +164,12 @@ export class ModerationRepositoryService {
       const previousState = log.moderationStatus;
 
       try {
-        assertValidTransition(previousState, nextState);
+        assertValidTransition(previousState, nextState, options);
       } catch (err) {
-        if (err instanceof InvalidModerationTransitionError) {
+        if (
+          err instanceof InvalidModerationTransitionError ||
+          err instanceof TerminalModerationTransitionError
+        ) {
           // Re-thrown as-is; controller maps it to a 400.
           throw err;
         }
