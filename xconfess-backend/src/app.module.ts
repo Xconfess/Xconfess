@@ -6,6 +6,7 @@ import { AppService } from './app.service';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { getTypeOrmConfig } from './config/database.config';
+import { createMigrationLockedDataSourceFactory } from './database/migration-lock';
 import { envValidationSchema } from './config/env.validation';
 import appConfig from './config/app.config';
 import { UserModule } from './user/user.module';
@@ -139,6 +140,13 @@ import { HttpMetricsMiddleware } from './observability/http-metrics.middleware';
       imports: [ConfigModule],
       inject: [ConfigService],
       useFactory: getTypeOrmConfig,
+      // Runs TYPEORM_MIGRATIONS_RUN migrations under a PostgreSQL advisory
+      // lock so instances booting together apply them once (#2539).
+      dataSourceFactory: createMigrationLockedDataSourceFactory({
+        timeoutMs: process.env.MIGRATION_LOCK_TIMEOUT_MS
+          ? Number(process.env.MIGRATION_LOCK_TIMEOUT_MS)
+          : undefined,
+      }),
     }),
     EventEmitterModule.forRoot(),
     ScheduleModule.forRoot(),
