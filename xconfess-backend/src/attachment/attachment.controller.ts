@@ -8,6 +8,9 @@
   Body,
   Req,
   UseGuards,
+  BadRequestException,
+  ConflictException,
+  GoneException,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiParam, ApiResponse } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
@@ -47,11 +50,9 @@ export class AttachmentController {
     // layout cannot be probed through error leakage.
     this.validationService.validateCreate(dto);
 
-    // KNOWN LIMITATION (out of scope for #2019): anonymousUserId here
-    // still falls back to a placeholder when not supplied on the DTO.
-    // Wiring this to AnonymousUserService.getOrCreateForUserSession is
-    // tracked separately from this issue.
-    const anonymousUserId = dto.anonymousUserId ?? (await this.getUserAnonymousId(req.user.id));
+    // The owner is always derived from the authenticated user, never taken from the DTO, so a
+    // client cannot create or complete a reservation under another person's identity (#2550).
+    const anonymousUserId = await this.getUserAnonymousId(req.user.id);
 
     const attachment = await this.cleanupService.createAttachment({
       ...dto,
@@ -69,14 +70,29 @@ export class AttachmentController {
   @ApiParam({ name: 'id', description: 'Attachment UUID' })
   @ApiResponse({ status: 200, description: 'Attachment marked as completed' })
   @ApiResponse({ status: 404, description: 'Attachment not found' })
-  async completeAttachment(@Param('id') id: string, @Body() dto: CompleteAttachmentDto) {
-    const attachment = await this.attachmentRepository.findById(id);
-    if (!attachment) {
-      return { success: false, error: 'Attachment not found' };
-    }
+  async completeAttachment(@Param('id') id: string, @Body() dto: CompleteAttachmentDto, @Req() req: any) {
+    const ownerAnonymousId = await this.getUserAnonymousId(req.user.id);
+    const decision = await this.cleanupService.completeReservation(id, {
+      ownerAnonymousId,
+      checksum: dto.checksum,
+      now: new Date(),
+    });
 
-    await this.cleanupService.completeAttachment(id, dto.checksum);
-    return { success: true };
+    switch (decision.kind) {
+      case 'not_found':
+        return { success: false, error: 'Attachment not found' };
+      case 'complete':
+      case 'already_completed':
+        return { success: true };
+      case 'checksum_conflict':
+        throw new ConflictException('Attachment was already completed with a different checksum');
+      case 'checksum_mismatch':
+        throw new BadRequestException('Checksum does not match the reserved upload');
+      case 'expired':
+        throw new GoneException('Upload reservation expired; start the upload again');
+      case 'wrong_state':
+        throw new ConflictException(`Attachment cannot be completed from status ${decision.status}`);
+    }
   }
 
   /**
