@@ -33,6 +33,7 @@ export type AnalyticsNetwork = (typeof ANALYTICS_NETWORKS)[number];
 @Index('idx_analytics_events_name_occurred', ['eventName', 'occurredAt'])
 @Index('idx_analytics_events_actor_occurred', ['actorId', 'occurredAt'])
 @Index('idx_analytics_events_tx_event', ['eventName', 'txHash'])
+@Index('idx_analytics_events_occurred_at', ['occurredAt'])
 export class AnalyticsEvent {
   @PrimaryGeneratedColumn('uuid')
   id!: string;

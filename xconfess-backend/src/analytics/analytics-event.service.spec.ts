@@ -5,6 +5,7 @@ import { AnalyticsEventService } from './analytics-event.service';
 const makeRepository = () => ({
   create: jest.fn((input) => ({ id: 'event-1', ...input })),
   save: jest.fn((event) => Promise.resolve(event)),
+  findOne: jest.fn().mockResolvedValue(null),
 });
 
 const TEST_JWT_SECRET = 'test-jwt-secret-with-at-least-32-characters';
