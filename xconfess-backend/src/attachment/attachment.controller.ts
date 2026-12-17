@@ -11,7 +11,14 @@
   BadRequestException,
   ConflictException,
   GoneException,
+  Inject,
+  NotFoundException,
+  Query,
+  Res,
 } from '@nestjs/common';
+import type { Readable } from 'stream';
+import { ATTACHMENT_STORAGE, AttachmentStorage, ObjectNotFoundError } from './attachment-storage';
+import { contentDispositionFor, issueDownloadToken, safeContentType, verifyDownloadToken } from './attachment-download';
 import { ApiTags, ApiOperation, ApiParam, ApiResponse } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { AnonymousUserService } from '../user/anonymous-user.service';
@@ -33,6 +40,7 @@ export class AttachmentController {
     private readonly integrityService: AttachmentIntegrityService,
     private readonly validationService: AttachmentValidationService,
     private readonly anonymousUserService: AnonymousUserService,
+    @Inject(ATTACHMENT_STORAGE) private readonly storage: AttachmentStorage,
   ) {}
 
   /**
@@ -115,6 +123,75 @@ export class AttachmentController {
     });
 
     return { success: true };
+  }
+
+  /**
+   * GET /attachments/:id/download-link
+   * Issues a short-lived download link to the owner of a completed attachment (#2551).
+   * Anyone else gets the same 404 as for a missing attachment.
+   */
+  @Get(':id/download-link')
+  @ApiOperation({ summary: 'Issue a short-lived download link for an attachment' })
+  @ApiParam({ name: 'id', description: 'Attachment UUID' })
+  @ApiResponse({ status: 404, description: 'Attachment not found for this user' })
+  async downloadLink(@Param('id') id: string, @Req() req: any) {
+    const owner = await this.getUserAnonymousId(req.user.id);
+    const attachment = await this.attachmentRepository.findById(id);
+    if (!this.isDownloadable(attachment, owner)) {
+      throw new NotFoundException('Attachment not found');
+    }
+    const { token, expiresAt } = issueDownloadToken(id, owner);
+    return { url: `/attachments/${id}/download?token=${encodeURIComponent(token)}`, expiresAt };
+  }
+
+  /**
+   * GET /attachments/:id/download?token=...
+   * Streams the attachment to its owner. The request needs the JWT, a fresh link issued for this
+   * attachment and this owner, and current ownership. Headers come from the stored record only, and
+   * the filename cannot change their structure (#2551, #2552).
+   */
+  @Get(':id/download')
+  @ApiOperation({ summary: 'Download an attachment with a short-lived link' })
+  @ApiParam({ name: 'id', description: 'Attachment UUID' })
+  @ApiResponse({ status: 404, description: 'Attachment not found for this user or link' })
+  async download(
+    @Param('id') id: string,
+    @Query('token') token: string | undefined,
+    @Req() req: any,
+    @Res() res: any,
+  ) {
+    const owner = await this.getUserAnonymousId(req.user.id);
+    const attachment = await this.attachmentRepository.findById(id);
+    if (!this.isDownloadable(attachment, owner) || !verifyDownloadToken(token, id, owner)) {
+      throw new NotFoundException('Attachment not found');
+    }
+
+    let body: Readable;
+    try {
+      body = await this.storage.readObject(attachment!.objectKey);
+    } catch (err) {
+      if (err instanceof ObjectNotFoundError) throw new NotFoundException('Attachment content is unavailable');
+      throw err;
+    }
+
+    res.set({
+      'Content-Type': safeContentType(attachment!.mimeType),
+      'Content-Disposition': contentDispositionFor(attachment!.originalName),
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'private, no-store',
+    });
+    body.on('error', () => res.destroy());
+    body.pipe(res);
+  }
+
+  /** Only a completed attachment owned by this caller can be downloaded. */
+  private isDownloadable(attachment: { anonymousUserId: string | null; status: AttachmentStatus } | null, owner: string): boolean {
+    return (
+      attachment !== null &&
+      attachment.anonymousUserId !== null &&
+      attachment.anonymousUserId === owner &&
+      attachment.status === AttachmentStatus.COMPLETED
+    );
   }
 
   /**
