@@ -13,6 +13,7 @@ import { Logger, Optional, UseGuards } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import { WsJwtGuard } from '../auth/guards/ws-jwt.guard';
+import { SessionRevocationService } from '../auth/session-revocation.service';
 import { WebSocketLogger } from '../websocket/websocket.logger';
 import {
   WsAuthFailureReason,
@@ -65,8 +66,15 @@ export class ReactionsGateway
       logSubscriptionRejected: () => undefined,
       logSubscriptionGranted: () => undefined,
     } as unknown as WebSocketLogger,
+    @Optional()
+    sessionRevocationService?: SessionRevocationService,
   ) {
-    this.wsJwtGuard = new WsJwtGuard(this.jwtService);
+    this.wsJwtGuard = new WsJwtGuard(
+      this.jwtService,
+      undefined,
+      undefined,
+      sessionRevocationService,
+    );
   }
 
   afterInit(_server: Server) {

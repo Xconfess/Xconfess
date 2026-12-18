@@ -10,7 +10,9 @@ import {
 import { Server, Socket } from 'socket.io';
 import { JwtService } from '@nestjs/jwt';
 import { UserService } from '../../user/user.service';
-import { Logger, UseGuards } from '@nestjs/common';
+import { Logger, Optional, UseGuards } from '@nestjs/common';
+import { SessionRevocationService } from '../../auth/session-revocation.service';
+import { isWsSessionRevoked } from '../../auth/ws-session-revocation';
 import { ConfigService } from '@nestjs/config';
 import { UserRole } from '../../user/entities/user.entity';
 import { WsJwtGuard } from '../../auth/guards/ws-jwt.guard';
@@ -51,6 +53,8 @@ export class AdminGateway implements OnGatewayConnection, OnGatewayDisconnect {
     private readonly userService: UserService,
     private readonly wsLogger: WebSocketLogger,
     private readonly configService: ConfigService,
+    @Optional()
+    private readonly sessionRevocationService?: SessionRevocationService,
   ) {}
 
   private extractSocketToken(client: Socket): string | null {
@@ -98,6 +102,15 @@ export class AdminGateway implements OnGatewayConnection, OnGatewayDisconnect {
       }
 
       const payload = this.jwtService.verify<AdminSocketJwtPayload>(token);
+      if (await isWsSessionRevoked(this.sessionRevocationService, payload)) {
+        this.wsLogger.logSubscriptionRejected({
+          socketId: client.id,
+          channel: ADMIN_ROOM,
+          reason: 'Session revoked',
+        });
+        client.disconnect(true);
+        return;
+      }
       const userId = this.resolveJwtUserId(payload);
 
       if (userId === null) {
