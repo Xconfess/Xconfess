@@ -70,6 +70,8 @@ jobs:
         run: npm run fixtures:validate
       - name: Run fixture privacy regression tests
         run: npm run fixtures:test
+      - name: Validate contributor guide commands, paths and links
+        run: npm run docs:guides:test
       - name: Self-test release artifact scanner
         run: npm run artifacts:scan:self-test
       - name: Scan committed Docker context and release metadata
