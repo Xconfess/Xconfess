@@ -15,6 +15,7 @@ import {
   NOTIFICATION_JOB_OPTIONS,
 } from './processors/notification.processor';
 import { NotificationGateway } from './gateways/notification.gateway';
+import { SessionRevocationService } from '../auth/session-revocation.service';
 import { DlqAdminController } from './dlq-admin.controller';
 import { WebSocketLogger } from '../websocket/websocket.logger';
 import { WsConnectionLimiter } from '../websocket/ws-connection-limiter.service';
@@ -70,6 +71,9 @@ const jobsEnabled = process.env.ENABLE_BACKGROUND_JOBS === 'true';
     EmailNotificationService,
     ...(jobsEnabled ? [NotificationProcessor] : []),
     NotificationGateway,
+    // Lets the gateway reject revoked sessions at handshake and re-check
+    // them at delivery time (#2529). Stateless; backed by the global cache.
+    SessionRevocationService,
     WebSocketLogger,
     WsConnectionLimiter,
     OutboxDispatcherService,
