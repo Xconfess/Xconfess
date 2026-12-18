@@ -24,10 +24,15 @@ export class AddDataProcessingConsentToPrivacySettings1774880000000
       return;
     }
 
-    // Remove the dataProcessingConsent key from privacy_settings JSONB
+    // Safeguard (#2541): only strip the value `up` could have written
+    // (`true`). An explicit opt-out (`false`) recorded by a user after this
+    // migration ran is user data and must survive a rollback; stripping it
+    // would let a later re-run of `up` silently flip it back to `true`.
+    // up -> down -> up therefore leaves every row exactly as the first up did.
     await queryRunner.query(`
-      UPDATE "user" 
+      UPDATE "user"
       SET "privacy_settings" = "privacy_settings" - 'dataProcessingConsent'
+      WHERE "privacy_settings"->'dataProcessingConsent' = 'true'::jsonb
     `);
   }
 
@@ -37,7 +42,7 @@ export class AddDataProcessingConsentToPrivacySettings1774880000000
     const result = await queryRunner.query(`
       SELECT 1
       FROM information_schema.columns
-      WHERE table_schema = 'public'
+      WHERE table_schema = current_schema()
         AND table_name = 'user'
         AND column_name = 'privacy_settings'
       LIMIT 1
