@@ -87,3 +87,192 @@ SMOKE_FRONTEND_URL=https://frontend.example \
 SMOKE_BACKEND_URL=https://backend.example \
 npm run deploy:smoke
 ```
+
+## Writing a proxy route
+
+The conventions below are what a new route under `xconfess-frontend/app/api`
+should follow. Examples come from `xconfess-frontend/app/api/confessions/route.ts`
+and `xconfess-frontend/app/lib/api/proxy.ts`. Every command and path in this
+file is checked by `npm run docs:guides:test`.
+
+### 1. File layout
+
+```text
+xconfess-frontend/app/api/<resource>/route.ts            # GET/POST/... handlers
+xconfess-frontend/app/api/<resource>/[id]/route.ts       # dynamic segment
+xconfess-frontend/app/api/<resource>/__tests__/*.test.ts # route tests
+```
+
+Export one async function per HTTP method you support. Return a standard 405
+for the rest. The helper builds the `Allow` header and the
+`METHOD_NOT_ALLOWED` body for you:
+
+```ts
+import { methodNotAllowedHandlers } from "@/app/lib/api/proxy";
+
+export const { PUT, PATCH, DELETE } = methodNotAllowedHandlers(["GET", "POST"]);
+```
+
+### 2. Backend URL resolution
+
+Do not build backend URLs by hand. Use `resolveBackendRoute`:
+
+```ts
+import { resolveBackendRoute } from "@/app/lib/api/proxy";
+
+const backend = resolveBackendRoute(request, `/confessions?${backendParams}`);
+const response = await fetch(backend.url, { headers });
+```
+
+What it does (see `xconfess-frontend/app/lib/api/proxy.ts`):
+
+- Reads the base URL from `getApiBaseUrl()` in
+  `xconfess-frontend/app/lib/config.ts`. On the server that is
+  `BACKEND_API_URL`, normalised so it ends in `/api`. If it is not set,
+  it falls back to `http://localhost:5000/api`.
+- Refuses to proxy to itself. If `BACKEND_API_URL` points at the frontend's own
+  host (or `FRONTEND_URL`, `NEXT_PUBLIC_APP_URL`, `VERCEL_URL`, ...), it throws
+  with `code: 'BACKEND_API_URL_SELF_REFERENCE'` and `status: 503` instead of
+  looping.
+- Returns a `requestId` (from `x-request-id`, or a new one) that you should
+  forward so frontend and backend logs can be matched up.
+
+`proxy.ts` imports `server-only`, so importing it into a client component
+fails the build. That is on purpose: `BACKEND_API_URL` is a private server
+variable. Browser code may only read `NEXT_PUBLIC_*` variables, and those must
+never hold credentials. The full variable list is in
+[environment-variables.md](environment-variables.md).
+
+### 3. Forwarding cookies and auth headers
+
+Forward only what the backend needs, and only from the incoming request:
+
+```ts
+const forwardHeaders: Record<string, string> = {
+  "Content-Type": "application/json",
+  "x-request-id": correlationId,
+};
+
+const clientCookie = request.headers.get("cookie");
+const csrfToken = request.headers.get("x-xsrf-token");
+if (clientCookie) forwardHeaders.cookie = clientCookie;
+if (csrfToken) forwardHeaders["x-xsrf-token"] = csrfToken;
+```
+
+When the backend sets a session cookie, pass `set-cookie` back so the browser
+stores it on the frontend origin:
+
+```ts
+...(response.headers.get("set-cookie")
+  ? { "set-cookie": response.headers.get("set-cookie")! }
+  : {}),
+```
+
+Rules:
+
+- The proxy is a pipe, not a gatekeeper. Authorization is decided by the
+  backend guards (`JwtAuthGuard`, `AdminGuard`, ...). Do not skip the
+  backend call because the frontend thinks the user is allowed, and do not add
+  a service token or a "trusted proxy" header that lets requests skip those
+  guards.
+- Never put tokens, cookies or user ids in the URL or query string. Use
+  headers or the body.
+- Never hard-code a token or secret in a route. Never log cookie or
+  authorization header values.
+- Do not forward arbitrary client headers (`...request.headers`). Copy the
+  named ones you need.
+
+### 4. Error handling
+
+Turn every failure into a safe JSON error with `createApiErrorResponse` from
+`xconfess-frontend/lib/apiErrorHandler.ts`:
+
+```ts
+if (!response.ok) {
+  const errorData = await response.json().catch(() => ({}));
+  return createApiErrorResponse(errorData, {
+    status: response.status,
+    upstreamResponse: response,          // forwards Retry-After on 429
+    correlationId,
+    fallbackMessage: "Failed to create confession",
+    route: "POST /api/confessions",
+  });
+}
+```
+
+and wrap the whole handler:
+
+```ts
+} catch (error) {
+  return createApiErrorResponse(error, {
+    status: 500,
+    correlationId,
+    fallbackMessage: "Backend service unreachable",
+    route: "GET /api/confessions",
+  });
+}
+```
+
+`normalizeApiError` hides the message of raw runtime errors (fetch failures,
+JSON parse errors, `TypeError`s), so upstream HTML, internal hostnames or
+stack traces never reach the browser. Errors that carry a numeric `status`
+keep their message. That is how the 503 `BACKEND_API_URL_SELF_REFERENCE`
+message gets through. Parse the upstream body with `.catch(() => ({}))` and
+never return `await response.text()` straight to the client. The named
+helpers in `xconfess-frontend/app/lib/utils/proxyError.ts` wrap the same
+behaviour for comment routes.
+
+### 5. Tests
+
+Two existing suites to copy:
+
+- `xconfess-frontend/app/api/confessions/__tests__/route.methodNotAllowed.test.ts`
+  checks the 405 handlers, the `Allow` header and the error code.
+- `xconfess-frontend/app/api/__tests__/proxy.malformed-upstream.test.ts`
+  mocks `resolveBackendRoute` to a fixed fake host, feeds the route truncated
+  JSON, HTML, empty and wrong-shape bodies, and checks that the response
+  contains none of the leak markers (the fake secret, the internal host,
+  `<html`, stack text).
+
+Conventions:
+
+- Mock `global.fetch` per test and restore it in `afterEach`. Never call a
+  real backend from a unit test.
+- Use obviously fake values (`http://internal-backend.svc:5000`,
+  `req-fixed`). Do not paste real tokens, even expired ones.
+- Keep fixtures static (fixed ids, fixed request ids) so failures can be
+  reproduced.
+
+Run them:
+
+```bash
+npm run frontend:test -- app/api
+npm run frontend:lint
+npm run frontend:typecheck
+```
+
+Expected: the two suites cited above print `PASS`, and lint and typecheck
+exit 0. Jest prints a `Tests: N passed` summary for the `app/api` folder.
+If any suite there also fails on `main`, mention it in your PR rather than
+hiding it (see
+[flaky-ci-troubleshooting.md](flaky-ci-troubleshooting.md)).
+
+CI also checks every proxy route against the backend OpenAPI document. To
+run that check locally, start the backend (`npm run dev:backend`) and then:
+
+```bash
+curl --fail --silent http://127.0.0.1:5000/api/docs-json > openapi.json
+npm run api:contract-drift -- --spec="$PWD/openapi.json"
+rm openapi.json
+```
+
+Expected: the script exits 0 and lists no unmatched proxy routes.
+
+### Route authoring checklist
+
+- [ ] Route under `xconfess-frontend/app/api/`, 405 for unsupported methods
+- [ ] Backend URL from `resolveBackendRoute`, never a literal host
+- [ ] Only named headers forwarded; `set-cookie` passed back when needed
+- [ ] No credentials in code, URLs or logs; no authorization done in the proxy
+- [ ] All failures go through `createApiErrorResponse`
+- [ ] Tests mock `fetch` with deterministic fixtures, including a malformed-upstream case
