@@ -3,11 +3,16 @@
  * concurrent reaction writes (#1927). Mocks cannot reproduce Postgres
  * aborting a transaction after a unique violation, so these need a live DB.
  *
- * Opt-in (drops and re-syncs the target schema — use a throwaway database):
+ * Opt-in; runs in its own throwaway schema (test/utils/reliability-postgres):
  *   PG_INTEGRATION=true DB_HOST=... DB_PORT=... DB_USERNAME=... \
  *   DB_PASSWORD=... DB_NAME=... npx jest src/database/feed-reaction.pg.spec.ts
  */
 import { DataSource } from 'typeorm';
+import {
+  describePostgres,
+  createReliabilityDatabase,
+  destroyReliabilityDatabase,
+} from '../../test/utils/reliability-postgres';
 import { ReactionService } from '../reaction/reaction.service';
 import { Reaction } from '../reaction/entities/reaction.entity';
 import { AnonymousConfession } from '../confession/entities/confession.entity';
@@ -20,33 +25,19 @@ import {
 
 jest.setTimeout(120000);
 
-const describePg =
-  process.env.PG_INTEGRATION === 'true' ? describe : describe.skip;
-
-describePg('feed + reaction behaviour on real Postgres', () => {
+describePostgres('feed + reaction behaviour on real Postgres', () => {
   let ds: DataSource;
 
   beforeAll(async () => {
-    ds = new DataSource({
-      type: 'postgres',
-      host: process.env.DB_HOST,
-      port: Number(process.env.DB_PORT),
-      username: process.env.DB_USERNAME,
-      password: process.env.DB_PASSWORD,
-      database: process.env.DB_NAME,
-      entities: [__dirname + '/../**/*.entity.ts'],
-      synchronize: true,
-      dropSchema: true,
-      extra: { max: 30 },
-    });
-    await ds.initialize();
+    ds = await createReliabilityDatabase();
   });
-  afterAll(() => ds?.destroy());
+  afterAll(() => destroyReliabilityDatabase(ds));
 
   const indexNames = async () =>
     (
       await ds.query(
-        `SELECT indexname FROM pg_indexes WHERE indexname = ANY($1)`,
+        `SELECT indexname FROM pg_indexes
+         WHERE schemaname = current_schema() AND indexname = ANY($1)`,
         [FEED_KEYSET_INDEXES.map((i) => i.name)],
       )
     ).map((r: any) => r.indexname).sort();
@@ -61,14 +52,14 @@ describePg('feed + reaction behaviour on real Postgres', () => {
     );
 
     // planner uses the keyset index for the NEWEST cursor query
-    await ds.query(`SET enable_seqscan = off`);
+    await qr.query(`SET enable_seqscan = off`);
     const plan = (
-      await ds.query(`EXPLAIN SELECT id FROM anonymous_confessions
+      await qr.query(`EXPLAIN SELECT id FROM anonymous_confessions
         WHERE "isDeleted" = false AND is_hidden = false
           AND (created_at, id) < (now(), '00000000-0000-0000-0000-000000000000')
         ORDER BY created_at DESC, id DESC LIMIT 11`)
     ).map((r: any) => r['QUERY PLAN']).join('\n');
-    await ds.query(`SET enable_seqscan = on`);
+    await qr.query(`SET enable_seqscan = on`);
     expect(plan).toContain('idx_confessions_feed_keyset');
 
     await m.down(qr);

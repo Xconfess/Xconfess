@@ -7,7 +7,7 @@
  *
  * Runs when PG_INTEGRATION=true, or in CI when DB_HOST is set.
  */
-import { randomUUID } from 'node:crypto';
+import { isolatedName } from '../../test/utils/reliability-postgres';
 import { DataSource, MigrationInterface, QueryRunner } from 'typeorm';
 import { inspectMigrationDrift } from './migration-drift';
 
@@ -52,7 +52,7 @@ function connectionOptions(database: string) {
 }
 
 describePostgres('migration drift (disposable PostgreSQL database)', () => {
-  const databaseName = `xconfess_drift_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
+  const databaseName = isolatedName('xconfess_drift');
   let admin: DataSource;
 
   const openTarget = async (
