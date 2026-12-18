@@ -1,5 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
-import { internalProxyErrorResponse } from "@/app/lib/utils/proxyError";
+import {
+  buildProxyErrorResponse,
+  internalProxyErrorResponse,
+} from "@/app/lib/utils/proxyError";
 import { resolveBackendRoute } from "@/app/lib/api/proxy";
 
 type RouteContext = { params: Promise<{ id: string }> };
@@ -29,6 +32,14 @@ export async function GET(req: NextRequest, { params }: RouteContext) {
     });
 
     const responseBody = await response.text();
+    try {
+      JSON.parse(responseBody);
+    } catch {
+      // Never relay non-JSON upstream bodies (HTML error pages, stack traces).
+      return buildProxyErrorResponse("Invalid response from backend", 502, {
+        backendStatus: response.status,
+      });
+    }
     return new Response(responseBody, {
       status: response.status,
       headers: {
