@@ -6,6 +6,7 @@ import { ThrottlerExceptionFilter } from './common/filters/throttler-exception.f
 import { HttpExceptionFilter } from './common/filters/http-exception.filter';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 import { validationExceptionFactory } from './common/validation/validation-exception-factory';
+import { CSRF_EXEMPT_ROUTES } from './common/csrf/csrf-exempt-routes';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import compression from 'compression';
 import helmet from 'helmet';
@@ -100,13 +101,7 @@ async function bootstrap() {
   //    Webhooks are exempt because they use HMAC signature verification instead.
   //    Public account-entry routes are exempt because the Next.js proxy calls
   //    them server-side before a browser CSRF cookie exists.
-  const csrfExemptRoutes = new Set([
-    'POST /api/auth/login',
-    'POST /api/auth/2fa/login',
-    'POST /api/auth/forgot-password',
-    'POST /api/auth/reset-password',
-    'POST /api/users/register',
-  ]);
+  const csrfExemptRoutes = CSRF_EXEMPT_ROUTES;
 
   app.use((req, res, next) => {
     const routeKey = `${req.method.toUpperCase()} ${req.path}`;
