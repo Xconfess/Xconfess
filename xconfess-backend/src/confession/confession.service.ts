@@ -203,13 +203,18 @@ export class ConfessionService {
         throw err;
       }
 
+      // Store only the confession id: replays re-read the (encrypted) row, so
+      // the ledger never needs, and must never hold, plaintext confession text.
       await this.idempotencyService.commitSuccess(
         idempotencyResult.record,
         savedConfession,
-        { id: savedConfession.id, message: msg },
+        { id: savedConfession.id },
         201,
       );
 
+      // Replays decrypt the stored row, so hand the creator the same plaintext
+      // body: every request sharing a key sees one canonical result (#2538).
+      savedConfession.message = msg;
       return savedConfession;
     }
 
@@ -388,9 +393,11 @@ export class ConfessionService {
         eventName: 'confession_created',
         actorId: `anon:${confession.anonymousUser?.id ?? confession.anonymousUserId}`,
         occurredAt: confession.created_at,
-        idempotencyKey: dto.idempotencyKey
-          ? `confession_created:${dto.idempotencyKey}`
-          : `confession_created:${confession.id}`,
+        // Keyed by confession id, never the raw client idempotency key: the
+        // client key is unscoped (identical keys from different sessions would
+        // dedupe each other's events) and must not be persisted in diagnostics.
+        // Replays return before this point, so one confession = one event.
+        idempotencyKey: `confession_created:${confession.id}`,
         metadata: {
           source: 'confession_service',
           confessionId: confession.id,
