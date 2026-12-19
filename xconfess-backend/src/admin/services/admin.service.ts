@@ -6,6 +6,8 @@
   Logger,
 } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
+import { randomUUID } from "crypto";
+import { ErrorUtils } from "../../common/errors/error-utils";
 import { EntityManager, In, Repository, LessThan } from "typeorm";
 import { Report, ReportStatus, ReportType } from "../entities/report.entity";
 import { AnonymousConfession } from "../../confession/entities/confession.entity";
@@ -36,11 +38,45 @@ export interface BulkResolveOutcome {
 }
 
 export interface BulkResolveResult {
+  /** Links every audit entry written for this one operator action. */
+  operationId: string;
+  /** True when this call replayed an operation that had already run. */
+  replayed: boolean;
+  /** Distinct report IDs in the request. */
   requested: number;
   resolved: number;
   skipped: number;
   notFound: number;
   outcomes: BulkResolveOutcome[];
+}
+
+/** Persisted in each bulk audit entry's metadata. */
+interface BulkAuditMetadata {
+  action: "bulk_resolve";
+  operationId: string;
+  index: number;
+  operationSize: number;
+  outcome: BulkResolveOutcome["outcome"];
+  previousStatus: ReportStatus | null;
+  resolvedAt: string | null;
+}
+
+function summarize(
+  operationId: string,
+  replayed: boolean,
+  outcomes: BulkResolveOutcome[],
+): BulkResolveResult {
+  const count = (o: BulkResolveOutcome["outcome"]) =>
+    outcomes.filter((x) => x.outcome === o).length;
+  return {
+    operationId,
+    replayed,
+    requested: outcomes.length,
+    resolved: count("resolved"),
+    skipped: count("skipped"),
+    notFound: count("not_found"),
+    outcomes,
+  };
 }
 
 type UserSortField = "createdAt" | "username" | "role" | "status";
@@ -266,18 +302,52 @@ export class AdminService {
     return saved;
   }
 
+  /**
+   * Resolve several reports as one operator action (#2535).
+   *
+   * - Every per-report audit entry carries the same `operationId` (plus its
+   *   position and the operation size), so the action is traceable as a unit
+   *   while each report keeps its own outcome.
+   * - Partial results are explicit: each report is `resolved`, `skipped`
+   *   (not pending; `previousStatus` says why) or `not_found`. State changes
+   *   and audit entries commit together, so there is no half-applied state.
+   * - Retries: a caller that supplies `operationId` and retries gets the
+   *   original outcomes back (`replayed: true`) with no state change, audit
+   *   entry or realtime event. Reusing the ID for a different admin, report
+   *   list or notes is a 409. A transaction-scoped advisory lock on the ID
+   *   serialises concurrent retries. Without a supplied ID, the row locks and
+   *   the pending-only rule still stop a retry from resolving anything twice.
+   */
   async bulkResolveReports(
     ids: string[],
     adminId: number,
     notes: string | null,
     request?: Request,
+    operationId?: string,
   ): Promise<BulkResolveResult> {
+    // A report listed twice is one report, with one outcome and one entry.
+    const uniqueIds = [...new Set(ids)];
+    const opId = operationId ?? randomUUID();
+
     const result = await this.runInModerationTransaction(async (manager) => {
+      if (operationId) {
+        const replay = await this.findBulkOperation(
+          manager,
+          opId,
+          adminId,
+          uniqueIds,
+          notes,
+        );
+        if (replay) {
+          return { toPublish: [] as Report[], summary: summarize(opId, true, replay) };
+        }
+      }
+
       const reportRepo = manager.getRepository(Report);
 
       // Fetch all requested reports in one query (any status)
       const found = await reportRepo.find({
-        where: { id: In(ids) },
+        where: { id: In(uniqueIds) },
         lock: { mode: "pessimistic_write" },
       });
 
@@ -287,7 +357,7 @@ export class AdminService {
       const toSave: Report[] = [];
       const now = new Date();
 
-      for (const id of ids) {
+      for (const id of uniqueIds) {
         const report = foundById.get(id);
 
         if (!report) {
@@ -320,36 +390,31 @@ export class AdminService {
         await reportRepo.save(toSave);
       }
 
-      // Write one audit entry per touched report so every ID is individually
-      // attributable in the audit trail.
-      for (const item of outcomes) {
+      // One audit entry per report, all linked by the operation ID, so every
+      // report is individually attributable and the batch is one action.
+      for (const [index, item] of outcomes.entries()) {
+        const metadata: BulkAuditMetadata = {
+          action: "bulk_resolve",
+          operationId: opId,
+          index,
+          operationSize: outcomes.length,
+          outcome: item.outcome,
+          previousStatus: item.previousStatus ?? null,
+          resolvedAt: item.outcome === "resolved" ? now.toISOString() : null,
+        };
         await this.moderationService.logAction(
           adminId,
           AuditActionType.BULK_ACTION,
           "report",
           item.id,
-          {
-            action: "bulk_resolve",
-            outcome: item.outcome,
-            previousStatus: item.previousStatus ?? null,
-            resolvedAt: item.outcome === "resolved" ? now.toISOString() : null,
-          },
+          metadata,
           notes,
           request,
           manager,
         );
       }
 
-      return {
-        toPublish: toSave,
-        summary: {
-          requested: ids.length,
-          resolved: outcomes.filter((o) => o.outcome === "resolved").length,
-          skipped: outcomes.filter((o) => o.outcome === "skipped").length,
-          notFound: outcomes.filter((o) => o.outcome === "not_found").length,
-          outcomes,
-        },
-      };
+      return { toPublish: toSave, summary: summarize(opId, false, outcomes) };
     });
 
     if (result.toPublish.length > 0) {
@@ -357,6 +422,62 @@ export class AdminService {
     }
 
     return result.summary;
+  }
+
+  /**
+   * Load a previously recorded bulk operation, or null if the ID is unused.
+   * Takes a transaction-scoped advisory lock on the ID first, so a concurrent
+   * retry waits for the original to commit and then replays it.
+   */
+  private async findBulkOperation(
+    manager: EntityManager,
+    operationId: string,
+    adminId: number,
+    ids: string[],
+    notes: string | null,
+  ): Promise<BulkResolveOutcome[] | null> {
+    await manager.query("SELECT pg_advisory_xact_lock(hashtext($1))", [
+      `bulk_resolve:${operationId}`,
+    ]);
+    const rows: Array<{
+      entity_id: string;
+      admin_id: number | null;
+      notes: string | null;
+      metadata: Partial<BulkAuditMetadata> | null;
+    }> = await manager.query(
+      `SELECT "entity_id", "admin_id", "notes", "metadata"
+         FROM "audit_logs"
+        WHERE "action" = $1 AND "metadata"->>'operationId' = $2
+        ORDER BY ("metadata"->>'index')::int ASC`,
+      [AuditActionType.BULK_ACTION, operationId],
+    );
+    if (rows.length === 0) return null;
+
+    const sameRequest =
+      rows.every((r) => r.admin_id === adminId) &&
+      rows.length === ids.length &&
+      rows.every((r, i) => r.entity_id === ids[i]) &&
+      rows.every((r) => (r.notes ?? null) === (notes ?? null));
+    if (!sameRequest) {
+      throw ErrorUtils.operationConflict(
+        "bulk_resolve_reports",
+        "OPERATION_ID_REUSE",
+        {
+          message:
+            "operationId was already used for a different bulk resolution request.",
+          canRetry: false,
+          retryWith: "a new operationId",
+        },
+      );
+    }
+
+    return rows.map((r) => ({
+      id: r.entity_id,
+      outcome: r.metadata?.outcome ?? "not_found",
+      ...(r.metadata?.previousStatus
+        ? { previousStatus: r.metadata.previousStatus }
+        : {}),
+    }));
   }
 
   // Confessions
