@@ -288,15 +288,45 @@ export class AdminController {
   @ApiBody({
     schema: {
       example: {
-        reportIds: ['abc-123', 'def-456'],
+        reportIds: [
+          '3f2b6c1e-8d4a-4f6b-9c2e-1a7d5e9b0c34',
+          '9a1c7e52-4b3d-4e8f-a6c1-2d9e8f7b6a50',
+        ],
         notes: 'Batch resolution — content removed.',
+        operationId: 'c4e1a9b2-7f3d-4a6e-8b5c-0d2f1e3a9b78',
       },
     },
   })
   @ApiResponse({
     status: 200,
-    description: 'All listed reports resolved.',
-    schema: { example: { resolved: 2, failed: 0 } },
+    description:
+      'Per-report outcomes. Every audit entry for the action shares operationId; a retry with the same operationId returns replayed: true without acting again.',
+    schema: {
+      example: {
+        operationId: 'c4e1a9b2-7f3d-4a6e-8b5c-0d2f1e3a9b78',
+        replayed: false,
+        requested: 2,
+        resolved: 1,
+        skipped: 1,
+        notFound: 0,
+        outcomes: [
+          {
+            id: '3f2b6c1e-8d4a-4f6b-9c2e-1a7d5e9b0c34',
+            outcome: 'resolved',
+            previousStatus: 'pending',
+          },
+          {
+            id: '9a1c7e52-4b3d-4e8f-a6c1-2d9e8f7b6a50',
+            outcome: 'skipped',
+            previousStatus: 'dismissed',
+          },
+        ],
+      },
+    },
+  })
+  @ApiResponse({
+    status: 409,
+    description: 'operationId was already used for a different request.',
   })
   async bulkResolveReports(
     @Body() dto: BulkResolveDto,
@@ -308,6 +338,7 @@ export class AdminController {
       adminId,
       dto.notes || null,
       req,
+      dto.operationId,
     );
   }
   // Confessions

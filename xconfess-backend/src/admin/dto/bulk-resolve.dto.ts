@@ -15,4 +15,13 @@ export class BulkResolveDto {
   @IsString()
   @MaxLength(1000)
   notes?: string;
+
+  /**
+   * Optional client-chosen ID for this operator action. Sending the same ID
+   * again replays the original result instead of acting twice; reusing it
+   * for a different request is rejected (409). Generated when omitted.
+   */
+  @IsOptional()
+  @IsUUID('4')
+  operationId?: string;
 }
