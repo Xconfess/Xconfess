@@ -2,6 +2,11 @@ import { freighterGetPublicKey, freighterSignTransaction } from "@/lib/wallet/fr
 import * as StellarSDK from "@stellar/stellar-sdk";
 import CryptoJS from "crypto-js";
 import { getEmbeddedWallet, unlockEmbeddedWallet } from "@/app/lib/crypto/embeddedWallet";
+import {
+  assertTransactionContextCurrent,
+  loadPendingTransaction,
+  toSafePendingLogContext,
+} from "@/lib/wallet/transactionGuard";
 
 const STEEXP_BASE = "https://testnet.steexp.com";
 const STELLAR_EXPERT_BASE = "https://stellar.expert/explorer";
@@ -82,6 +87,23 @@ export async function anchorConfession(
     if (embeddedWallet) {
       publicKey = embeddedWallet.publicKey;
     } else { return { success: false, error: "Create or unlock your XConfess Wallet first" }; }
+
+    // Fail closed before building/signing: a transaction pinned to a different
+    // network or account must never be submitted after a forced context change.
+    const pending = loadPendingTransaction();
+    const networkLabel =
+      process.env.NEXT_PUBLIC_STELLAR_NETWORK === "mainnet"
+        ? "PUBLIC_NETWORK"
+        : "TESTNET_SOROBAN";
+    try {
+      assertTransactionContextCurrent(pending, {
+        network: networkLabel,
+        publicKey,
+      });
+    } catch (error) {
+      console.warn("Stale transaction blocked before submit", toSafePendingLogContext(pending));
+      return { success: false, error: (error as Error).message };
+    }
 
     const network = getStellarNetwork();
     const horizonServer = getStellarServer();
