@@ -461,7 +461,40 @@ npm run test --workspace=xconfess-backend -- src/websocket/websocket-event-contr
 
 ---
 
-## 6. Related Documentation
+## 6. Reconnect, Churn Limits, and Backpressure
+
+### Reconnect behavior
+
+- A socket reconnect starts a new authenticated connection. Expired or missing
+  credentials require the client to obtain a valid token and reconnect;
+  the socket is not re-authorized with a stale token.
+- `/notifications` resubscribes to `user:<authenticatedUserId>` after each
+  successful connect, then performs an unread synchronization.
+- `/reactions` rejoins each active confession room after connect and reconciles
+  counts with the API after a reconnect.
+- `/admin` rejoins `admin:events` only after JWT and admin-role authentication.
+- Repeated joins and resubscriptions are harmless; room membership is
+  idempotent and duplicate reconnect events must not duplicate UI state.
+
+### Subscription churn limits
+
+Subscribe and unsubscribe handlers are bounded per socket. Abuse responses use
+`subscription:rejected` with a stable `WS_SUBSCRIPTION_LIMIT_REACHED` code,
+`retryAfterSeconds`, and a timestamp. Metrics and logs use aggregate outcomes
+and namespace labels only; they do not label by user or socket ID.
+
+### Notification backpressure
+
+Notification fanout uses a bounded queue. Non-critical notification payload
+overflow drops the oldest buffered item rather than growing memory; unread
+counts and reconciliation state are retained as critical/coalesced state.
+Aggregate diagnostics expose queue depth, peak depth, dropped items, and
+replacement counts. Client-facing payloads never include raw provider data,
+message bodies, tokens, keys, or confession text.
+
+---
+
+## 7. Related Documentation
 
 - [Websocket Threat Model](websocket-threat-model.md) — Threat model, security boundaries, and reason code catalog.
 - [Real-Time Incident Playbook](realtime-incident-playbook.md) — Operational incident playbooks for WebSocket disconnects and latency spikes.

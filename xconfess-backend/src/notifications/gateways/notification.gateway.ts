@@ -27,6 +27,8 @@ import {
   DEFAULT_FANOUT_CONCURRENCY,
   DEFAULT_FANOUT_MAX_QUEUE,
 } from '../services/notification-fanout-queue';
+import { WsSubscriptionLimiter } from '../../websocket/ws-subscription-limiter';
+import { WsBackpressurePolicy } from '../../websocket/ws-backpressure-policy';
 
 /** Channel prefix for per-user private rooms */
 const USER_ROOM_PREFIX = 'user:';
@@ -45,6 +47,8 @@ export class NotificationGateway
   private readonly logger = new Logger(NotificationGateway.name);
   private userSockets = new Map<string, Set<string>>(); // userId -> Set of socket IDs
   private readonly fanoutQueue: BoundedFanoutQueue;
+  private readonly subscriptionLimiter = new WsSubscriptionLimiter();
+  private readonly backpressure = new WsBackpressurePolicy();
 
   constructor(
     private notificationService: NotificationService,
@@ -194,6 +198,7 @@ export class NotificationGateway
 
   handleDisconnect(client: Socket) {
     const userId = client.data.userId;
+    this.subscriptionLimiter.release(client.id);
 
     // No-op for sockets that were rejected and never held a slot.
     this.connectionLimiter?.release(client.id);
@@ -227,6 +232,11 @@ export class NotificationGateway
     @ConnectedSocket() client: Socket,
     @MessageBody() data: { userId?: string },
   ) {
+    const limit = this.subscriptionLimiter.allow(client.id);
+    if (!limit.allowed) {
+      client.emit('subscription:rejected', limit.payload);
+      return;
+    }
     const authenticatedUserId = String(client.data.userId);
     const requestedUserId = data?.userId ? String(data.userId) : null;
 
@@ -279,6 +289,10 @@ export class NotificationGateway
         userId,
         { page: 1, limit: 20, unreadOnly: true },
       );
+      this.backpressure.enqueue(
+        { notifications: result.notifications, unreadCount: result.unreadCount },
+        true,
+      );
       client.emit('notifications:sync', {
         notifications: result.notifications,
         unreadCount: result.unreadCount,
@@ -302,6 +316,11 @@ export class NotificationGateway
    */
   @SubscribeMessage('unsubscribe:user-notifications')
   async handleUnsubscribeUserNotifications(@ConnectedSocket() client: Socket) {
+    const limit = this.subscriptionLimiter.allow(client.id);
+    if (!limit.allowed) {
+      client.emit('subscription:rejected', limit.payload);
+      return;
+    }
     const userId = String(client.data.userId);
     const userRoom = `${USER_ROOM_PREFIX}${userId}`;
     await client.leave(userRoom);
@@ -442,7 +461,12 @@ export class NotificationGateway
     }
 
     const target = this.server.to(socketIds);
-    target.emit('new-notification', notification);
+    const accepted = this.backpressure.enqueue(notification);
+    if (accepted) {
+      target.emit('new-notification', notification);
+    }
+
+    this.backpressure.enqueue({ count: unreadCount }, true);
     target.emit('unread-count', { count: unreadCount });
   }
 
@@ -498,6 +522,10 @@ export class NotificationGateway
     }
 
     return authorized;
+  }
+
+  getBackpressureSnapshot() {
+    return this.backpressure.snapshot();
   }
 
   isUserOnline(userId: string): boolean {

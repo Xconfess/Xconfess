@@ -10,7 +10,7 @@ import { notificationApi } from "@/app/lib/api/notification";
 import { useApiError } from "@/app/lib/hooks/useApiError";
 import { getWsUrl } from "@/app/lib/config";
 
-const WS_URL = getWsUrl();
+const WS_URL = `${getWsUrl().replace(/\/$/, "")}/notifications`;
 
 const MAX_RECONNECT_ATTEMPTS = 10;
 const RECONNECT_BASE_DELAY_MS = 1000;

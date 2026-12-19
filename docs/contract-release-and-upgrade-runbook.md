@@ -691,6 +691,11 @@ WASM build can safely ignore keys it doesn't understand.
 
 ## Upgrade and Rollback
 
+For the reversibility classification, state-compatibility rules and the
+pre/post-upgrade snapshot + smoke checklist, see
+[Contract Upgrade Rollback Constraints](./contract-upgrade-rollback-constraints.md).
+The runbook below remains the canonical build/deploy flow.
+
 ### Contract Upgrade Limitations
 
 **Important:** None of the four contracts support in-place upgrades on Stellar/Soroban. Contracts are immutable once deployed.

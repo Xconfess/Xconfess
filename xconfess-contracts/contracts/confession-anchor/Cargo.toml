@@ -37,3 +37,11 @@ path = "tests/timestamp_policy.rs"
 [[test]]
 name = "error_code_mapping"
 path = "../tests/error_code_mapping.rs"
+
+[[test]]
+name = "authorization_after_upgrade"
+path = "tests/authorization_after_upgrade.rs"
+
+[[test]]
+name = "upgrade_rollback_constraints"
+path = "tests/upgrade_rollback_constraints.rs"

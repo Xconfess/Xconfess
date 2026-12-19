@@ -23,6 +23,14 @@ The Wallet & Security surface reports when a backup is still needed, supports lo
 
 The wallet currently defaults to Stellar Testnet and displays the configured Testnet/Mainnet network in the UI. The send flow validates inputs, shows destination/amount/fee/network for review, unlocks locally, signs in the browser, submits the signed transaction, and presents a transaction hash and explorer link. Activity is read from Horizon. Freighter remains an optional external provider, not a prerequisite for the embedded flow.
 
+### Pending transaction context lock (#2564)
+
+From the moment an unsigned/signed transaction is prepared until its ledger result is known, `useWallet` pins the transaction to the active network and account (`beginTransaction` / `endTransaction`). The guard is persisted under `xconfess_pending_transaction` (and shared between hook instances via a change event) so it survives a reload:
+
+- `switchNetwork`, `connect`, `disconnect` and `checkConnection` refuse to change network/account while a transaction is in flight. The only override is an explicit `force: true` confirmation; the wallet button's network/lock controls are disabled and show a visible notice instead.
+- `assertTransactionContextCurrent` runs again immediately before submission in `anchorConfession`, so a transaction pinned to network/account A is never submitted after a forced switch to B. Error logs carry only guard metadata — never XDR, keys, tokens, confession text or raw provider payloads.
+- Coverage: `tests/wallet/transaction-guard.spec.ts`, `tests/wallet/useWallet-transaction-guard.spec.tsx`, `tests/wallet/anchor-stale-submit.spec.ts` and the browser transition test `tests/e2e/wallet-network-switch-pending.spec.ts`.
+
 ## Security boundaries
 
 The server wallet (`STELLAR_SERVER_SECRET`) is infrastructure-only and must not sign user-owned payments. XConfess must not expose a confession-author-to-address mapping in public APIs. The UI must keep CSP restrictive and treat confession, comment, and message content as untrusted text.

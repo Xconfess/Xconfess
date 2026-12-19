@@ -7,6 +7,9 @@ import {
   ConflictException,
 } from '@nestjs/common';
 import { createHash } from 'node:crypto';
+
+/** How long an Idempotency-Key stays bound to its original message. */
+export const IDEMPOTENCY_KEY_TTL_MS = 24 * 60 * 60 * 1000;
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, In, DataSource } from 'typeorm';
 import { Message, MessageDeliveryStatus } from './entities/message.entity';
@@ -128,10 +131,19 @@ export class MessagesService {
           'SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
           [scopedKey],
         );
-        const existing = await messageRepo.findOne({
+        let existing = await messageRepo.findOne({
           where: { idempotencyKey: scopedKey },
           relations: ['confession'],
         });
+        if (
+          existing &&
+          Date.now() - existing.createdAt.getTime() > IDEMPOTENCY_KEY_TTL_MS
+        ) {
+          // Expired: unbind the key from the old row so the unique index
+          // admits a fresh send under the same key. The old message is kept.
+          await messageRepo.update({ id: existing.id }, { idempotencyKey: null });
+          existing = null;
+        }
         if (existing) {
           if (
             existing.confession.id !== createMessageDto.confession_id ||

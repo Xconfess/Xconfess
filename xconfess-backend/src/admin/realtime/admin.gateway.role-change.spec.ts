@@ -173,9 +173,10 @@ describe('AdminGateway role changes on connected sockets (#2528)', () => {
       });
       gateway.emitNewReport({ id: 'report-1' });
 
-      expect(stillAdmin.emit).toHaveBeenCalledWith('new-report', {
-        id: 'report-1',
-      });
+      expect(stillAdmin.emit).toHaveBeenCalledWith(
+        'new-report',
+        expect.objectContaining({ id: 'report-1' }),
+      );
       expect(demoted.emit).not.toHaveBeenCalledWith(
         'new-report',
         expect.anything(),
