@@ -35,20 +35,20 @@ describe('ReactionsGateway fanout and reconnect unit coverage', () => {
 
     gateway.handleConnection(disconnectedClient);
     gateway.handleSubscribeToConfession(disconnectedClient, {
-      confessionId: 'c-1',
+      confessionId: '0b8f6a52-3c1d-4e7a-9f20-1a2b3c4d5e6f',
     });
     gateway.handleDisconnect(disconnectedClient);
 
     gateway.handleConnection(reconnectedClient);
     gateway.handleSubscribeToConfession(reconnectedClient, {
-      confessionId: 'c-1',
+      confessionId: '0b8f6a52-3c1d-4e7a-9f20-1a2b3c4d5e6f',
     });
 
-    expect(disconnectedClient.join).toHaveBeenCalledWith('confession:c-1');
-    expect(reconnectedClient.join).toHaveBeenCalledWith('confession:c-1');
+    expect(disconnectedClient.join).toHaveBeenCalledWith('confession:0b8f6a52-3c1d-4e7a-9f20-1a2b3c4d5e6f');
+    expect(reconnectedClient.join).toHaveBeenCalledWith('confession:0b8f6a52-3c1d-4e7a-9f20-1a2b3c4d5e6f');
     expect(reconnectedClient.emit).toHaveBeenCalledWith(
       'subscribed',
-      expect.objectContaining({ confessionId: 'c-1' }),
+      expect.objectContaining({ confessionId: '0b8f6a52-3c1d-4e7a-9f20-1a2b3c4d5e6f' }),
     );
   });
 
@@ -85,8 +85,12 @@ describe('ReactionsGateway fanout and reconnect unit coverage', () => {
       confessionId: 'user:someone-else',
     });
 
-    expect(client.join).toHaveBeenCalledWith('confession:user:someone-else');
-    expect(client.join).not.toHaveBeenCalledWith('user:someone-else');
+    // Not a confession UUID: rejected outright, so no room is joined at all.
+    expect(client.join).not.toHaveBeenCalled();
+    expect(client.emit).toHaveBeenCalledWith(
+      'error',
+      expect.objectContaining({ code: 'INVALID_PAYLOAD' }),
+    );
   });
 
   it('websocket adapter options keep reconnect-friendly transport and heartbeat defaults', () => {

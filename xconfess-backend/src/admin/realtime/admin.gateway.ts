@@ -21,6 +21,10 @@ import { WsRoles } from '../../auth/decorators/ws-roles.decorator';
 import { WebSocketLogger } from '../../websocket/websocket.logger';
 import { JwtPayload } from '../../auth/interfaces/jwt-payload.interface';
 import { WsSubscriptionLimiter } from '../../websocket/ws-subscription-limiter';
+import {
+  rejectInvalidWsPayload,
+  validateWsPayload,
+} from '../../websocket/ws-payload-schema';
 
 const ADMIN_ROOM = 'admin:events';
 
@@ -175,11 +179,21 @@ export class AdminGateway implements OnGatewayConnection, OnGatewayDisconnect {
   @SubscribeMessage('subscribe:admin-events')
   handleAdminSubscribe(
     @ConnectedSocket() client: Socket,
-    @MessageBody() _data: unknown,
+    @MessageBody() data: unknown,
   ) {
     const limit = this.subscriptionLimiter.allow(client.id);
     if (!limit.allowed) {
       client.emit('subscription:rejected', limit.payload);
+      return;
+    }
+    const result = validateWsPayload('subscribe:admin-events', data);
+    if (!result.ok) {
+      rejectInvalidWsPayload(
+        client,
+        this.logger,
+        'subscribe:admin-events',
+        result,
+      );
       return;
     }
     const userId = this.getSocketData(client).userId;
@@ -198,10 +212,23 @@ export class AdminGateway implements OnGatewayConnection, OnGatewayDisconnect {
   @UseGuards(WsJwtGuard, WsRolesGuard)
   @WsRoles(UserRole.ADMIN)
   @SubscribeMessage('unsubscribe:admin-events')
-  async handleAdminUnsubscribe(@ConnectedSocket() client: Socket) {
+  async handleAdminUnsubscribe(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() data?: unknown,
+  ) {
     const limit = this.subscriptionLimiter.allow(client.id);
     if (!limit.allowed) {
       client.emit('subscription:rejected', limit.payload);
+      return;
+    }
+    const result = validateWsPayload('unsubscribe:admin-events', data);
+    if (!result.ok) {
+      rejectInvalidWsPayload(
+        client,
+        this.logger,
+        'unsubscribe:admin-events',
+        result,
+      );
       return;
     }
     const socketData = this.getSocketData(client);
