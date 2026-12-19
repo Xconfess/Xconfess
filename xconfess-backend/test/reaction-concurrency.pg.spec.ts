@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isolatedName } from './utils/reliability-postgres';
 import { DataSource } from 'typeorm';
 import { AddUniqueReactionConstraint20260725000003 } from '../src/migrations/20260725000003-add-unique-reaction-constraint';
 
@@ -16,7 +17,7 @@ const base = {
 };
 
 describePostgres('Reaction uniqueness under concurrent writes (PostgreSQL)', () => {
-  const databaseName = `xconfess_reaction_race_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
+  const databaseName = isolatedName('xconfess_reaction_race');
   let admin: DataSource;
   let ds: DataSource;
   const confessionId = randomUUID();

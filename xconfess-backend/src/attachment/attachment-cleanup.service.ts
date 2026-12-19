@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { AttachmentRepository } from './repository/attachment.repository';
 import { Attachment, AttachmentStatus, AttachmentType } from './entities/attachment.entity';
+import { CompletionDecision, decideCompletion, reservationExpiresAt } from './attachment-reservation';
 
 export interface CleanupResult {
   abandonedCount: number;
@@ -275,7 +276,31 @@ export class AttachmentCleanupService {
       ...data,
       status: AttachmentStatus.UPLOADING,
       type: data.type ?? AttachmentType.OTHER,
+      // Every reservation expires; a client can shorten that but not extend it (#2550).
+      expiresAt: reservationExpiresAt(new Date(), data.expiresAt ?? null),
     });
+  }
+
+  /**
+   * Completes an upload reservation for its owner (#2550). Retries are idempotent; an expired
+   * reservation is marked ABANDONED so the cleanup sweep removes it. Returns the decision so the
+   * caller can report it.
+   */
+  async completeReservation(
+    id: string,
+    request: { ownerAnonymousId: string | null; checksum?: string; now: Date },
+  ): Promise<CompletionDecision> {
+    const attachment = await this.attachmentRepository.findById(id);
+    const decision = decideCompletion(attachment, request);
+    if (decision.kind === 'complete') {
+      await this.attachmentRepository.updateStatus(id, AttachmentStatus.COMPLETED, {
+        completedAt: request.now,
+        checksum: request.checksum ?? attachment?.checksum ?? null,
+      });
+    } else if (decision.kind === 'expired') {
+      await this.attachmentRepository.updateStatus(id, AttachmentStatus.ABANDONED, {});
+    }
+    return decision;
   }
 
   /**

@@ -13,6 +13,8 @@
  *  • Named factories cover every recurring failure scenario so call-sites
  *    read like documentation rather than inline error-construction logic.
  */
+import { isRawRuntimeError } from "@/lib/apiErrorHandler";
+
 // ─── Constants ────────────────────────────────────────────────────────────────
 
 const JSON_CONTENT_TYPE = { "Content-Type": "application/json" } as const;
@@ -255,8 +257,12 @@ export function internalProxyErrorResponse(
   ctx: ProxyErrorContext,
   cause: unknown,
 ): Response {
+  // Only deliberately shaped errors (carrying a numeric status) are safe to
+  // echo; raw runtime errors may quote upstream bodies or internals.
   const message =
-    cause instanceof Error ? cause.message : "Internal server error";
+    cause instanceof Error && !isRawRuntimeError(cause)
+      ? cause.message
+      : "Internal server error";
   const status =
     cause &&
     typeof cause === "object" &&

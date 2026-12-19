@@ -100,6 +100,52 @@ expect(batch[1].amount).toBe(0.75);
 - Creating comprehensive tip scenarios
 - Testing edge cases (minimum/maximum amounts, invalid transactions)
 
+## Isolated PostgreSQL test schemas (`reliability-postgres.ts`)
+
+Integration specs that need a real database use these helpers instead of
+connecting to `public` directly. Each suite gets its own schema, so parallel
+workers never see each other's rows and nothing is dropped from the caller's
+database.
+
+| Helper | What it does |
+| --- | --- |
+| `describePostgres` | `describe` when `PG_INTEGRATION=true` (or `CI=true` with `DB_HOST`), otherwise `describe.skip`. |
+| `createReliabilityDatabase()` | Creates `reliability_<unix seconds>_<hex>`, syncs every entity into it and returns a `DataSource` whose `search_path` is that schema. |
+| `destroyReliabilityDatabase(ds)` | Drops the schema with `CASCADE` (every user, confession, message and outbox job in it) and closes the pool. Safe to call twice or with `undefined`. |
+| `withReliabilityDatabase(fn)` | Runs `fn` on a fresh schema and drops it in `finally`, so cleanup runs even when an assertion fails. |
+| `sweepOrphans(ds)` | Drops `reliability_*` schemas and `xconfess_*` databases built by `isolatedName` that are older than an hour: leftovers of runs killed before teardown. Runs automatically on every `createReliabilityDatabase()`. Never touches names it did not generate. |
+| `isolatedName(prefix)` | Timestamped unique name for specs that need a whole database (`CREATE DATABASE`), so the sweep can reclaim it after an interruption. |
+| `createTestUser(ds)` | Inserts a user with a random username and an `example.invalid` email. |
+
+```typescript
+describePostgres('my repository', () => {
+  let ds: DataSource;
+  beforeAll(async () => { ds = await createReliabilityDatabase(); });
+  afterAll(() => destroyReliabilityDatabase(ds));
+  // ...
+});
+```
+
+Tables come from entity metadata (`synchronize`), as in the CI pipeline. A
+spec that tests a migration runs it explicitly against its schema (see
+`src/database/feed-explain.pg.spec.ts`) or creates its own database with
+`isolatedName` and `runMigrations()` (see `test/reaction-concurrency.pg.spec.ts`).
+
+Run the helper's own guarantees (parallel isolation, teardown, cleanup after a
+failed assertion, orphan sweep) against a throwaway Postgres:
+
+```bash
+docker run --rm -d --name xconfess-pg-test -e POSTGRES_PASSWORD=postgres -p 55432:5432 postgres:16
+PG_INTEGRATION=true DB_HOST=localhost DB_PORT=55432 DB_USERNAME=postgres \
+  DB_PASSWORD=postgres DB_NAME=postgres \
+  npx jest --config jest.config.js --runInBand test/utils/reliability-postgres.pg.spec.ts
+docker rm -f xconfess-pg-test
+```
+
+Expected: 4 tests pass, and afterwards
+`SELECT schema_name FROM information_schema.schemata WHERE schema_name LIKE 'reliability\_%'`
+returns no rows.
+
 ## Integration with Existing Tests
 
 ### Updating Existing Tests

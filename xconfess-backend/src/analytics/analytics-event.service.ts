@@ -101,10 +101,29 @@ export class AnalyticsEventService {
       metadataJson: this.filterMetadata(input.metadata),
     });
 
+    if (event.idempotencyKey && typeof this.analyticsEventRepository.findOne === 'function') {
+      const existing = await this.analyticsEventRepository.findOne({
+        where: { idempotencyKey: event.idempotencyKey },
+      });
+      if (existing) {
+        return existing;
+      }
+    }
+
     try {
       return await this.analyticsEventRepository.save(event);
     } catch (error) {
       if (this.isUniqueViolation(error)) {
+        if (
+          event.idempotencyKey &&
+          typeof this.analyticsEventRepository.findOne === 'function'
+        ) {
+          return (
+            (await this.analyticsEventRepository.findOne({
+              where: { idempotencyKey: event.idempotencyKey },
+            })) ?? null
+          );
+        }
         return null;
       }
       this.logger.error(

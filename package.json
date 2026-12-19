@@ -86,6 +86,7 @@
     "fixtures:validate": "node scripts/validate-fixtures.js",
     "fixtures:validate:self-test": "node scripts/validate-fixtures.js --self-test",
     "fixtures:test": "node --test scripts/__tests__/validate-fixtures.test.js",
+    "docs:guides:test": "node --test scripts/__tests__/docs-guides.test.js",
     "artifacts:scan": "node scripts/scan-artifacts.js",
     "artifacts:scan:self-test": "node scripts/scan-artifacts.js --self-test",
     "artifacts:test": "node --test scripts/__tests__/scan-release-artifacts.test.js",

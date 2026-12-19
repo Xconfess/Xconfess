@@ -67,6 +67,10 @@ process with an actionable error.
 | `RATE_LIMIT_GET_MAX` / `_WINDOW` | `50` / `60` | No | GET rate limiting. |
 | `ANALYTICS_ENABLED` | `true` | No | Toggle privacy-safe analytics. |
 | `ANALYTICS_RETENTION_DAYS` | `365` | No | Analytics retention. |
+| `ANALYTICS_CLEANUP_BATCH_SIZE` | `5000` | No | Maximum raw analytics rows processed per cleanup batch (bounded to 5000). |
+| `ANALYTICS_CLEANUP_MAX_BATCHES` | `100` | No | Maximum cleanup batches run in one invocation (bounded to 100). |
+| `RATE_LIMIT_ACCOUNT_RECOVERY_MAX` | `3` | No | Maximum account-recovery requests per configured window. |
+| `RATE_LIMIT_ACCOUNT_RECOVERY_WINDOW` | `300` | No | Account-recovery throttle window in seconds. |
 | `ANALYTICS_ACTOR_PSEUDONYM_SECRET` | derived from `JWT_SECRET` | No | Min 32 chars. Keys the one-way pseudonyms stored instead of raw anonymous/user IDs in `analytics_events.actor_id`. Set a dedicated value so JWT rotation does not reset retention cohorts. See [analytics-identity-redaction.md](analytics-identity-redaction.md). |
 | `TRACTION_CACHE_TTL_SECONDS` | `60` | No | Public traction metric cache TTL. |
 | `TRACTION_EXCLUDED_*_IDS` | empty | No | Comma-separated IDs excluded from public aggregates. |

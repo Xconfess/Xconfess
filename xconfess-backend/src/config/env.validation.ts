@@ -235,6 +235,10 @@ export const envValidationSchema = Joi.object({
   NOTIFICATION_FANOUT_MAX_QUEUE: Joi.number().integer().min(1).default(1000),
   ANALYTICS_ENABLED: Joi.string().valid('true', 'false').default('true'),
   ANALYTICS_RETENTION_DAYS: Joi.number().min(1).default(365),
+  ANALYTICS_CLEANUP_BATCH_SIZE: Joi.number().integer().min(1).max(5000).default(5000),
+  ANALYTICS_CLEANUP_MAX_BATCHES: Joi.number().integer().min(1).max(100).default(100),
+  RATE_LIMIT_ACCOUNT_RECOVERY_MAX: Joi.number().integer().min(1).default(3),
+  RATE_LIMIT_ACCOUNT_RECOVERY_WINDOW: Joi.number().integer().min(1).default(300),
   // Keys the one-way pseudonyms stored in analytics_events.actor_id (Issue #2281).
   // Optional: falls back to a key derived from JWT_SECRET.
   ANALYTICS_ACTOR_PSEUDONYM_SECRET: Joi.string().min(32).optional(),

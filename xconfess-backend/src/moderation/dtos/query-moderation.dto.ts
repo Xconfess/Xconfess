@@ -1,4 +1,4 @@
-import { IsEnum, IsInt, IsOptional, IsString, Max, Min } from 'class-validator';
+import { IsDateString, IsEnum, IsInt, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ModerationStatus } from '../ai-moderation.service';
 
@@ -9,7 +9,16 @@ export class QueryModerationDto {
 
   @IsOptional()
   @IsString()
-  search?: string; // matches confessionId / userId / content substring
+  @MaxLength(100)
+  search?: string;
+
+  @IsOptional()
+  @IsDateString()
+  startDate?: string;
+
+  @IsOptional()
+  @IsDateString()
+  endDate?: string;
 
   @Type(() => Number)
   @IsInt()

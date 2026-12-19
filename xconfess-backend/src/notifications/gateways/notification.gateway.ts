@@ -13,6 +13,8 @@ import { Logger, Optional, UseGuards } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { WsJwtGuard } from '../../auth/guards/ws-jwt.guard';
+import { SessionRevocationService } from '../../auth/session-revocation.service';
+import { isWsSessionRevoked } from '../../auth/ws-session-revocation';
 import { NotificationService } from '../services/notification.service';
 import { WebSocketLogger } from '../../websocket/websocket.logger';
 import {
@@ -51,6 +53,7 @@ export class NotificationGateway
     private readonly wsLogger: WebSocketLogger,
     @Optional() private readonly connectionLimiter?: WsConnectionLimiter,
     @Optional() private readonly operationalMetrics?: OperationalMetricsService,
+    @Optional() private readonly sessionRevocationService?: SessionRevocationService,
   ) {
     this.fanoutQueue = new BoundedFanoutQueue({
       concurrency: this.readPositiveInt(
@@ -98,6 +101,9 @@ export class NotificationGateway
 
           const payload: any = await this.jwtService.verifyAsync(token);
           if (!payload?.sub) {
+            return next(new Error('Authentication failed'));
+          }
+          if (await isWsSessionRevoked(this.sessionRevocationService, payload)) {
             return next(new Error('Authentication failed'));
           }
 

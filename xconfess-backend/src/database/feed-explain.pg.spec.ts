@@ -4,41 +4,33 @@
  * Planner choice depends on table size, so sequential scans are disabled for the session: the test
  * asserts the index is usable, not that it is cheaper on this data.
  *
- * Opt-in, and drops and re-syncs the target schema, so use a throwaway database:
+ * Opt-in; runs in its own throwaway schema (test/utils/reliability-postgres):
  *   PG_INTEGRATION=true DB_HOST=... DB_PORT=... DB_USERNAME=... DB_PASSWORD=... DB_NAME=... \
  *   npx jest src/database/feed-explain.pg.spec.ts
  */
 import { DataSource, QueryRunner } from 'typeorm';
+import {
+  describePostgres,
+  createReliabilityDatabase,
+  destroyReliabilityDatabase,
+} from '../../test/utils/reliability-postgres';
 import { AddFeedKeysetIndexes20260923000001 } from '../migrations/20260923000001-add-feed-keyset-indexes';
 
 jest.setTimeout(120000);
 
-const describePg = process.env.PG_INTEGRATION === 'true' ? describe : describe.skip;
-
-describePg('feed query plans use the feed indexes (#2542)', () => {
+describePostgres('feed query plans use the feed indexes (#2542)', () => {
   let ds: DataSource;
   let qr: QueryRunner;
 
   beforeAll(async () => {
-    ds = new DataSource({
-      type: 'postgres',
-      host: process.env.DB_HOST,
-      port: Number(process.env.DB_PORT),
-      username: process.env.DB_USERNAME,
-      password: process.env.DB_PASSWORD,
-      database: process.env.DB_NAME,
-      entities: [__dirname + '/../**/*.entity.ts'],
-      synchronize: true,
-      dropSchema: true,
-    });
-    await ds.initialize();
+    ds = await createReliabilityDatabase();
     qr = ds.createQueryRunner();
     await new AddFeedKeysetIndexes20260923000001().up(qr);
   });
 
   afterAll(async () => {
     await qr?.release();
-    await ds?.destroy();
+    await destroyReliabilityDatabase(ds);
   });
 
   /** Returns the plan as one string, with sequential scans disabled on the same connection. */
