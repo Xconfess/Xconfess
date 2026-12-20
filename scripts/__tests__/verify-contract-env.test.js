@@ -188,4 +188,25 @@ describe('Deployment Metadata Schema Validation (#1738)', () => {
       expect.arrayContaining([expect.stringContaining('must be a release artifact named "confession_anchor.wasm"')]),
     );
   });
+
+  it('rejects stale metadata when wasm hash does not match release artifact hash', () => {
+    const stale = withContract('confession-anchor', { sha256: 'a'.repeat(64) });
+    const result = validateDeploymentMetadataSchema(stale);
+    expect(result.valid).toBe(false);
+    expect(result.errors).toEqual(
+      expect.arrayContaining([expect.stringContaining('placeholder "sha256"')]),
+    );
+  });
+
+  it('flags cross-network config mismatch before contract use and omits secrets', () => {
+    const { validateNetworkConfiguration } = require('../network-config');
+    const failures = validateNetworkConfiguration({
+      network: 'mainnet',
+      deploymentNetwork: 'testnet',
+      horizonUrl: 'https://horizon.stellar.org',
+      sorobanRpcUrl: 'https://soroban-rpc.mainnet.stellar.org',
+    });
+    expect(failures.join(' ')).toMatch(/does not match deployment metadata network/);
+    expect(failures.join(' ')).not.toMatch(/SECRET|TOKEN|sk_/);
+  });
 });

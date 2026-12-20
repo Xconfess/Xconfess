@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ComponentType, ReactNode } from "react";
 import {
   Activity,
@@ -41,6 +41,7 @@ function formatDate(value: string): string {
   return new Intl.DateTimeFormat("en", {
     dateStyle: "medium",
     timeStyle: "short",
+    timeZone: "UTC",
   }).format(date);
 }
 
@@ -52,8 +53,13 @@ function compactContract(value: string | null): string {
 
 export function TractionDashboard() {
   const [state, setState] = useState<LoadState>(initialState);
+  const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const inFlight = useRef(false);
+  const refreshDelay = useRef(60_000);
 
   const load = async () => {
+    if (inFlight.current) return;
+    inFlight.current = true;
     setState((current) =>
       current.status === "loaded"
         ? { status: "loaded", data: current.data, error: null }
@@ -61,8 +67,10 @@ export function TractionDashboard() {
     );
     try {
       const data = await fetchPublicTractionMetrics();
+      refreshDelay.current = 60_000;
       setState({ status: "loaded", data, error: null });
     } catch (error) {
+      refreshDelay.current = Math.min(refreshDelay.current * 2, 5 * 60_000);
       setState({
         status: "error",
         data: null,
@@ -71,11 +79,35 @@ export function TractionDashboard() {
             ? error.message
             : "Public traction metrics unavailable",
       });
+    } finally {
+      inFlight.current = false;
     }
   };
 
   useEffect(() => {
     void load();
+    const schedule = () => {
+      if (retryTimer.current) clearTimeout(retryTimer.current);
+      if (document.visibilityState === "hidden") return;
+      retryTimer.current = setTimeout(async () => {
+        await load();
+        schedule();
+      }, refreshDelay.current);
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        void load().finally(schedule);
+      } else if (retryTimer.current) {
+        clearTimeout(retryTimer.current);
+        retryTimer.current = null;
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    schedule();
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      if (retryTimer.current) clearTimeout(retryTimer.current);
+    };
   }, []);
 
   if (state.status === "loading") {
@@ -317,10 +349,10 @@ function Panel({
   children: ReactNode;
 }) {
   return (
-    <section className="luxury-panel rounded-lg p-5">
+    <section className="luxury-panel rounded-lg p-5" aria-labelledby={`traction-${title.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`}>
       <div className="mb-5 flex items-center gap-3">
         <Icon className="h-5 w-5 text-[var(--primary-deep)]" aria-hidden />
-        <h2 className="text-lg font-semibold text-[var(--foreground)]">{title}</h2>
+        <h2 id={`traction-${title.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`} className="text-lg font-semibold text-[var(--foreground)]">{title}</h2>
       </div>
       {children}
     </section>

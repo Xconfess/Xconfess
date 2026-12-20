@@ -9,7 +9,9 @@ export const createWalletMocks = () => ({
   disconnect: () => ({ mockImplementation: () => {} }),
   signTransaction: () => ({ mockImplementation: () => Promise.resolve("signed-xdr") }),
   checkConnection: () => ({ mockImplementation: () => Promise.resolve(undefined) }),
-  switchNetwork: () => ({ mockImplementation: () => {} }),
+  switchNetwork: () => ({ mockImplementation: () => true }),
+  beginTransaction: () => ({ mockImplementation: () => "tx-1" }),
+  endTransaction: () => ({ mockImplementation: () => {} }),
   clearError: () => ({ mockImplementation: () => {} }),
 });
 
@@ -27,11 +29,15 @@ export const createBaseWalletState = (): UseWalletReturn => {
     isFreighterInstalled: true,
     isReady: false,
     readinessError: null,
+    pendingTransaction: null,
+    isTransactionPending: false,
     connect: jest.fn().mockResolvedValue(undefined),
-    disconnect: jest.fn(),
+    disconnect: jest.fn().mockReturnValue(true),
     signTransaction: jest.fn().mockResolvedValue("signed-xdr"),
     checkConnection: jest.fn().mockResolvedValue(undefined),
-    switchNetwork: jest.fn(),
+    switchNetwork: jest.fn().mockReturnValue(true),
+    beginTransaction: jest.fn().mockReturnValue("tx-1"),
+    endTransaction: jest.fn(),
     clearError: jest.fn(),
   };
 };

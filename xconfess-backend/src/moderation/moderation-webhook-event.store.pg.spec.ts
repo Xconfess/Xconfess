@@ -3,6 +3,7 @@
  * the real migration. Runs when PG_INTEGRATION=true (or in CI with DB_HOST).
  */
 import { randomUUID } from 'node:crypto';
+import { isolatedName } from '../../test/utils/reliability-postgres';
 import { DataSource } from 'typeorm';
 import { ModerationWebhookEvent } from './entities/moderation-webhook-event.entity';
 import { ModerationWebhookEventStore } from './moderation-webhook-event.store';
@@ -22,7 +23,7 @@ const base = {
 };
 
 describePostgres('ModerationWebhookEventStore (PostgreSQL)', () => {
-  const databaseName = `xconfess_webhook_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
+  const databaseName = isolatedName('xconfess_webhook');
   let admin: DataSource;
   let ds: DataSource;
   let store: ModerationWebhookEventStore;

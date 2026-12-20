@@ -10,6 +10,7 @@ import {
   HttpStatus,
   UseGuards,
   BadRequestException,
+  ForbiddenException,
   Req,
   Patch,
 } from '@nestjs/common';
@@ -25,7 +26,10 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { AdminGuard } from '../auth/admin.guard';
 import { AiModerationService, ModerationStatus } from './ai-moderation.service';
 import { ModerationRepositoryService } from './moderation-repository.service';
-import { InvalidModerationTransitionError } from './moderation-state-machine';
+import {
+  InvalidModerationTransitionError,
+  TerminalModerationTransitionError,
+} from './moderation-state-machine';
 import {
   STALE_MODERATION_VERSION_REASON,
   StaleModerationVersionError,
@@ -33,6 +37,7 @@ import {
 import { AppException } from '../common/errors/app-exception';
 import { ErrorCode } from '../common/errors/error-codes';
 import { TransitionModerationDto } from './dtos/transition-moderation.dto';
+import { QueryModerationDto } from './dtos/query-moderation.dto';
 
 class TestModerationDto {
   content!: string;
@@ -71,6 +76,12 @@ export class ModerationController {
       Number(limit),
       Number(offset),
     );
+  }
+
+  @Get('queue')
+  @ApiOperation({ summary: 'Browse bounded moderation queue results (Admin only)' })
+  async getQueue(@Query() query: QueryModerationDto) {
+    return this.moderationRepoService.getQueue(query);
   }
 
   @Post('review/:id')
@@ -186,6 +197,10 @@ export class ModerationController {
       throw new BadRequestException('Unable to resolve acting admin from request');
     }
 
+    if (dto.allowReopen && !this.canReopen(req)) {
+      throw new ForbiddenException('Reopening a terminal state requires an admin role');
+    }
+
     try {
       return await this.moderationRepoService.transitionState(
         id,
@@ -193,13 +208,17 @@ export class ModerationController {
         actor,
         dto.reason,
         dto.notes,
+        { allowReopen: dto.allowReopen ?? false },
         {
           expectedState: dto.expectedState,
           expectedUpdatedAt: dto.expectedUpdatedAt,
         },
       );
     } catch (err) {
-      if (err instanceof InvalidModerationTransitionError) {
+      if (
+        err instanceof InvalidModerationTransitionError ||
+        err instanceof TerminalModerationTransitionError
+      ) {
         throw new BadRequestException(err.message);
       }
       if (err instanceof StaleModerationVersionError) {
@@ -213,5 +232,10 @@ export class ModerationController {
       }
       throw err;
     }
+  }
+
+  private canReopen(req: any): boolean {
+    const role = req.user?.role ?? req.user?.userRole;
+    return role === 'admin' || role === 'superadmin' || role === 'super_admin';
   }
 }

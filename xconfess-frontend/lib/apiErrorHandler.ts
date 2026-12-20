@@ -19,6 +19,13 @@ export interface ApiErrorResponse {
   timestamp?: string;
 }
 
+/** An Error thrown by the runtime rather than one deliberately shaped with a status. */
+export function isRawRuntimeError(error: unknown): error is Error {
+  if (!(error instanceof Error)) return false;
+  const e = error as { status?: unknown; statusCode?: unknown };
+  return typeof e.status !== 'number' && typeof e.statusCode !== 'number';
+}
+
 /**
  * Normalizes backend and proxy errors into a consistent JSON shape.
  */
@@ -36,6 +43,13 @@ export function normalizeApiError(
     (context.correlationId !== 'unknown' ? context.correlationId : undefined);
 
   let message = context.fallbackMessage || 'An unexpected error occurred';
+
+  // Raw runtime errors (fetch failures, JSON parse errors on malformed upstream
+  // bodies, TypeErrors on unexpected shapes) can embed upstream bodies, hosts or
+  // internals in their message: never echo them to the client.
+  if (isRawRuntimeError(error)) {
+    return { message, status, correlationId };
+  }
 
   if (typeof error === 'string') {
     message = error;

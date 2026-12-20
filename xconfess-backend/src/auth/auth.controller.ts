@@ -11,6 +11,7 @@ import {
   UnauthorizedException,
   HttpException,
   Optional,
+  Logger,
 } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import {
@@ -35,10 +36,13 @@ import { User } from '../user/entities/user.entity';
 import { RateLimit } from './guard/rate-limit.decorator';
 import { RecoveryCodeService } from './recovery-code.service';
 import { SessionRevocationService } from './session-revocation.service';
+import { RateLimitGuard } from './guard/rate-limit.guard';
 
 @ApiTags('Auth')
 @Controller('auth')
 export class AuthController {
+  private readonly logger = new Logger(AuthController.name);
+
   constructor(
     private readonly authService: AuthService,
     private readonly stepUpService: StepUpService,
@@ -350,6 +354,7 @@ export class AuthController {
 
   @Post('forgot-password')
   @HttpCode(HttpStatus.OK)
+  @UseGuards(RateLimitGuard)
   @RateLimit(3, 300)
   @ApiOperation({ summary: 'Request a password-reset e-mail' })
   @ApiBody({ type: ForgotPasswordDto })
@@ -373,6 +378,7 @@ export class AuthController {
         (request.headers['x-forwarded-for'] as string)?.split(',')[0] ||
         request.connection.remoteAddress;
       const userAgent = request.headers['user-agent'];
+      this.logger.log('account_recovery_request_received');
 
       return await this.authService.forgotPassword(
         forgotPasswordDto,

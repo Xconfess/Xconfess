@@ -10,6 +10,8 @@ export interface RateLimitConfig {
   messageSendWindow: number;
   messagePairLimit: number;
   messagePairWindow: number;
+  accountRecoveryLimit: number;
+  accountRecoveryWindow: number;
 }
 
 export const getRateLimitConfig = (
@@ -34,6 +36,14 @@ export const getRateLimitConfig = (
   messagePairWindow: configService.get<number>(
     'RATE_LIMIT_MESSAGE_PAIR_WINDOW',
     60,
+  ),
+  accountRecoveryLimit: configService.get<number>(
+    'RATE_LIMIT_ACCOUNT_RECOVERY_MAX',
+    3,
+  ),
+  accountRecoveryWindow: configService.get<number>(
+    'RATE_LIMIT_ACCOUNT_RECOVERY_WINDOW',
+    300,
   ),
 });
 

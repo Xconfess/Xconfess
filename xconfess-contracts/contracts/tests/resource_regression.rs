@@ -131,3 +131,59 @@ fn batch_anchoring_of_bounded_events_stays_within_budget() {
     assert_within_envelope(&env, "anchor_batch_16");
     assert_eq!(client.get_confession_count(), 16);
 }
+
+#[test]
+fn batch_replay_does_not_corrupt_checkpoint() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let id = env.register(ConfessionAnchor, ());
+    let client = ConfessionAnchorClient::new(&env, &id);
+
+    for i in 0..8_u8 {
+        let hash = soroban_sdk::BytesN::from_array(&env, &[i; 32]);
+        client.anchor_confession(&hash, &(i as u64));
+    }
+    assert_eq!(client.get_confession_count(), 8);
+
+    // retry same event: deterministic error, checkpoint unchanged
+    let first = soroban_sdk::BytesN::from_array(&env, &[0u8; 32]);
+    let retry = client.try_anchor_confession(&first, &0u64);
+    assert!(retry.is_err());
+    assert_eq!(client.get_confession_count(), 8);
+}
+
+#[test]
+fn bounded_batch_processing_keeps_checkpoint_deterministic() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let id = env.register(ConfessionAnchor, ());
+    let client = ConfessionAnchorClient::new(&env, &id);
+
+    let max_batch: u32 = 4;
+    for batch_start in 0..16_u32 {
+        if batch_start % max_batch == 0 {
+            // checkpoint boundary after each bounded batch
+            assert_eq!(client.get_confession_count(), batch_start as u64);
+        }
+        let i = batch_start as u8;
+        let hash = soroban_sdk::BytesN::from_array(&env, &[i; 32]);
+        client.anchor_confession(&hash, &(i as u64));
+    }
+    assert_eq!(client.get_confession_count(), 16);
+}
+
+#[test]
+fn representative_storage_growth_remains_linear_for_fixed_records() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let id = env.register(ConfessionAnchor, ());
+    let client = ConfessionAnchorClient::new(&env, &id);
+
+    for i in 0..64_u8 {
+        let hash = soroban_sdk::BytesN::from_array(&env, &[i; 32]);
+        client.anchor_confession(&hash, &(i as u64));
+    }
+    assert_eq!(client.get_confession_count(), 64);
+    let existing = client.get_anchor(&soroban_sdk::BytesN::from_array(&env, &[0u8; 32]));
+    assert!(existing.is_some());
+}

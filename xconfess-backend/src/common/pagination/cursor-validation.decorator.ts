@@ -5,6 +5,7 @@ import {
   ValidatorConstraintInterface,
 } from 'class-validator';
 import { decodeCursor } from './cursor.util';
+import { MAX_CURSOR_LENGTH } from './signed-cursor';
 
 /**
  * Validates that a cursor string is a properly encoded base64-JSON object
@@ -15,7 +16,9 @@ import { decodeCursor } from './cursor.util';
 export class IsValidCursorConstraint implements ValidatorConstraintInterface {
   validate(value: unknown): boolean {
     if (value === undefined || value === null || value === '') return true; // optional field
-    if (typeof value !== 'string') return false;
+    // Refuse oversized values before decoding them (#2553, #2714).
+    if (typeof value !== 'string' || value.length > MAX_CURSOR_LENGTH)
+      return false;
     const decoded = decodeCursor(value);
     if (
       decoded === undefined ||

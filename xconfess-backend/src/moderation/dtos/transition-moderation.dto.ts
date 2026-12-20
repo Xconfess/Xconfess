@@ -1,4 +1,5 @@
 import {
+  IsBoolean,
   IsEnum,
   IsISO8601,
   IsOptional,
@@ -51,4 +52,9 @@ export class TransitionModerationDto {
   @IsOptional()
   @IsISO8601({ strict: true })
   expectedUpdatedAt?: string;
+
+  /** Required to reopen a resolved, hidden or rejected item. Admin role only. */
+  @IsOptional()
+  @IsBoolean()
+  allowReopen?: boolean;
 }

@@ -185,6 +185,7 @@ describe('ModerationRepositoryService.transitionState stale writes (#2554)', () 
         alice,
         'resolving',
         undefined,
+        {},
         { expectedState: ModerationStatus.PENDING },
       ),
     ).rejects.toBeInstanceOf(StaleModerationVersionError);
@@ -205,6 +206,7 @@ describe('ModerationRepositoryService.transitionState stale writes (#2554)', () 
         alice,
         'resolving',
         undefined,
+        {},
         { expectedUpdatedAt: '2025-06-01T00:00:00.000Z' },
       ),
     ).rejects.toBeInstanceOf(StaleModerationVersionError);
@@ -223,6 +225,7 @@ describe('ModerationRepositoryService.transitionState stale writes (#2554)', () 
       alice,
       'needs senior review',
       undefined,
+      {},
       {
         expectedState: ModerationStatus.FLAGGED,
         expectedUpdatedAt: INITIAL_UPDATED_AT.toISOString(),
@@ -271,6 +274,7 @@ describe('ModerationRepositoryService.transitionState stale writes (#2554)', () 
         alice,
         'hide it',
         undefined,
+        {},
         seen,
       ),
       service.transitionState(
@@ -279,6 +283,7 @@ describe('ModerationRepositoryService.transitionState stale writes (#2554)', () 
         bob,
         'escalate it',
         undefined,
+        {},
         seen,
       ),
     ]);
@@ -325,6 +330,7 @@ describe('ModerationRepositoryService.transitionState stale writes (#2554)', () 
           { id: `admin-${i}` },
           'racing',
           undefined,
+          {},
           seen,
         ),
       ),
@@ -345,6 +351,7 @@ describe('ModerationRepositoryService.transitionState stale writes (#2554)', () 
       alice,
       'escalate',
       undefined,
+      {},
       seen,
     );
     await expect(
@@ -354,6 +361,7 @@ describe('ModerationRepositoryService.transitionState stale writes (#2554)', () 
         bob,
         'resolve',
         undefined,
+        {},
         seen,
       ),
     ).rejects.toBeInstanceOf(StaleModerationVersionError);
@@ -364,6 +372,7 @@ describe('ModerationRepositoryService.transitionState stale writes (#2554)', () 
       bob,
       'resolve after reload',
       undefined,
+      {},
       {
         expectedState: first.moderationStatus,
         expectedUpdatedAt: first.updatedAt.toISOString(),
@@ -397,6 +406,7 @@ describe('ModerationController transition conflict mapping (#2554)', () => {
       expect.objectContaining({ id: 'admin-1' }),
       'resolving',
       undefined,
+      { allowReopen: false },
       {
         expectedState: ModerationStatus.FLAGGED,
         expectedUpdatedAt: INITIAL_UPDATED_AT.toISOString(),

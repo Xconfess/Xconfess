@@ -4,6 +4,7 @@ import {
   ExecutionContext,
   HttpException,
   HttpStatus,
+  Logger,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { ConfigService } from '@nestjs/config';
@@ -19,6 +20,7 @@ interface RateLimitEntry {
 
 @Injectable()
 export class RateLimitGuard implements CanActivate {
+  private readonly logger = new Logger(RateLimitGuard.name);
   private rateLimitStore = new Map<string, RateLimitEntry>();
   private config: RateLimitConfig;
 
@@ -48,8 +50,11 @@ export class RateLimitGuard implements CanActivate {
     );
 
     // Determine rate limit based on endpoint decorator or HTTP method fallback
-    const { limit, window } =
-      customRateLimit || this.getRateLimitForMethod(method);
+    let { limit, window } = customRateLimit || this.getRateLimitForMethod(method);
+    if (context.getHandler()?.name === 'forgotPassword') {
+      limit = this.config.accountRecoveryLimit;
+      window = this.config.accountRecoveryWindow;
+    }
 
     const now = Date.now();
     const key = `${senderId}:${method}:${context.getHandler()?.name || 'default'}`;
@@ -97,6 +102,9 @@ export class RateLimitGuard implements CanActivate {
 
     if (entry.count >= limit) {
       const retryAfter = Math.ceil((entry.resetTime - now) / 1000);
+      if (key.includes('forgotPassword')) {
+        this.logger.warn('account_recovery_request_throttled');
+      }
       throw new HttpException(
         {
           statusCode: HttpStatus.TOO_MANY_REQUESTS,

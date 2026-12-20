@@ -337,6 +337,7 @@ export function useReactions(options: UseReactionsOptions = {}): UseReactionsRet
     }
 
     const socket = io(getReactionsSocketUrl(), {
+      auth: { token: localStorage.getItem("auth_token") },
       transports: ["websocket", "polling"],
       reconnection: true,
       reconnectionAttempts: Infinity,

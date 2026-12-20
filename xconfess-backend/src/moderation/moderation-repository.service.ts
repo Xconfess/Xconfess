@@ -9,6 +9,8 @@ import { QueryModerationDto } from './dtos/query-moderation.dto';
 import {
   assertValidTransition,
   InvalidModerationTransitionError,
+  TerminalModerationTransitionError,
+  TransitionOptions,
 } from './moderation-state-machine';
 import {
   assertFreshModerationVersion,
@@ -165,6 +167,7 @@ export class ModerationRepositoryService {
     actor: { id: string; email?: string },
     reason: string,
     notes?: string,
+    options: TransitionOptions = {},
     preconditions?: ModerationTransitionPreconditions,
   ): Promise<ModerationLog> {
     return this.dataSource.transaction(async (manager: EntityManager) => {
@@ -186,9 +189,12 @@ export class ModerationRepositoryService {
       assertFreshModerationVersion(log, preconditions);
 
       try {
-        assertValidTransition(previousState, nextState);
+        assertValidTransition(previousState, nextState, options);
       } catch (err) {
-        if (err instanceof InvalidModerationTransitionError) {
+        if (
+          err instanceof InvalidModerationTransitionError ||
+          err instanceof TerminalModerationTransitionError
+        ) {
           // Re-thrown as-is; controller maps it to a 400.
           throw err;
         }
@@ -240,6 +246,16 @@ export class ModerationRepositoryService {
         { search: `%${query.search}%` },
       );
     }
+    if (query.startDate) {
+      qb.andWhere('log.createdAt >= :startDate', {
+        startDate: new Date(query.startDate),
+      });
+    }
+    if (query.endDate) {
+      qb.andWhere('log.createdAt <= :endDate', {
+        endDate: new Date(query.endDate),
+      });
+    }
 
     qb.orderBy('log.updatedAt', 'DESC')
       .skip((query.page - 1) * query.pageSize)
@@ -257,14 +273,16 @@ export class ModerationRepositoryService {
 
 
   async getPendingReviews(limit = 50, offset = 0) {
+    const boundedLimit = Math.min(Math.max(Number(limit) || 50, 1), 100);
+    const boundedOffset = Math.max(Number(offset) || 0, 0);
     return await this.moderationLogRepo.find({
       where: [
         { requiresReview: true, reviewed: false },
         { moderationStatus: ModerationStatus.FLAGGED, reviewed: false },
       ],
       order: { createdAt: 'DESC' },
-      take: limit,
-      skip: offset,
+      take: boundedLimit,
+      skip: boundedOffset,
     });
   }
 
@@ -276,10 +294,11 @@ export class ModerationRepositoryService {
   }
 
   async getLogsByUser(userId: string, limit = 100) {
+    const boundedLimit = Math.min(Math.max(Number(limit) || 100, 1), 100);
     return await this.moderationLogRepo.find({
       where: { userId },
       order: { createdAt: 'DESC' },
-      take: limit,
+      take: boundedLimit,
     });
   }
 

@@ -34,6 +34,14 @@ export const MESSAGE_REQUEST_MAX_BYTES = 32 * 1024; //  32 KiB
  * own content types — so attachment limits stay with the upload handlers.
  */
 export const DEFAULT_REQUEST_MAX_BYTES = 100 * 1024; // 100 KiB
+
+/**
+ * Upper bound on the JSON body of any response from the message and
+ * confession routes (see ResponseSizeInterceptor). Responses over this size
+ * fail with 413 instead of being sent. Raise it here if a legitimate list
+ * cannot fit; keep it well below what the server can serialise comfortably.
+ */
+export const RESPONSE_MAX_BYTES = 512 * 1024; // 512 KiB
 const REQUEST_TOO_LARGE_MESSAGE = 'Request body exceeds the allowed size';
 
 // ── Pre-allocated parser instances ──────────────────────────────────────────
