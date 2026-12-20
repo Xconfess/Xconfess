@@ -4,6 +4,12 @@ import { Repository } from 'typeorm';
 import { AuditLog, AuditActionType } from './audit-log.entity';
 import { AuditLogRedactionService } from './audit-log-redaction.service';
 import { resolveAuditLogSortColumn } from '../common/validation/sort-allowlist';
+import {
+  AuditLogCursor,
+  clampAuditLogLimit,
+  encodeAuditLogCursor,
+  normalizeAuditLogOffset,
+} from './audit-log-pagination';
 
 export interface AuditLogContext {
   userId?: string | number | null;
@@ -873,7 +879,17 @@ async logModerationStateTransition(
     endDate?: Date;
     limit?: number;
     offset?: number;
+    /**
+     * Issue #2555: keyset cursor (decoded). Only valid with the createdAt
+     * ordering; when present, `offset` is ignored.
+     */
+    cursor?: AuditLogCursor;
   }) {
+    // Issue #2555: never scan an unbounded page.
+    const limit = clampAuditLogLimit(options.limit);
+    const offset = options.cursor ? 0 : normalizeAuditLogOffset(options.offset);
+    const empty = { logs: [], total: 0, limit, offset, nextCursor: null };
+
     try {
       const query = this.auditLogRepository
         .createQueryBuilder('audit_log')
@@ -882,12 +898,7 @@ async logModerationStateTransition(
       if (options.userId) {
         const normalizedUserId = this.toNullableUserId(options.userId);
         if (normalizedUserId === null) {
-          return {
-            logs: [],
-            total: 0,
-            limit: options.limit || 100,
-            offset: options.offset || 0,
-          };
+          return empty;
         }
         query.andWhere('audit_log.admin_id = :userId', {
           userId: normalizedUserId,
@@ -1017,6 +1028,27 @@ async logModerationStateTransition(
 
       const sortOrder = options.sortOrder === 'ASC' ? 'ASC' : 'DESC';
       const sortColumn = resolveAuditLogSortColumn(options.sortBy);
+      const isCreatedAtOrder =
+        !options.sortBy || options.sortBy === 'createdAt';
+
+      if (options.cursor) {
+        if (!isCreatedAtOrder) {
+          // Defensive: the controller rejects this combination with a 400.
+          return empty;
+        }
+        // Issue #2555: keyset pagination. Compare full-precision
+        // (createdAt, id) against the cursor row; fall back to the cursor's
+        // millisecond timestamp if that row has since been purged.
+        const comparator = sortOrder === 'ASC' ? '>' : '<';
+        query.andWhere(
+          `(audit_log.createdAt, audit_log.id) ${comparator} (COALESCE((SELECT cursor_row."createdAt" FROM audit_logs cursor_row WHERE cursor_row.id = :cursorId), :cursorCreatedAt), :cursorId)`,
+          {
+            cursorId: options.cursor.id,
+            cursorCreatedAt: options.cursor.createdAt,
+          },
+        );
+      }
+
       query.orderBy(sortColumn, sortOrder);
       if (options.sortBy === 'target') {
         query.addOrderBy('audit_log.entity_id', sortOrder);
@@ -1024,27 +1056,39 @@ async logModerationStateTransition(
       if (options.sortBy && options.sortBy !== 'createdAt') {
         query.addOrderBy('audit_log.createdAt', 'DESC');
       }
-      query.limit(options.limit || 100);
-      query.offset(options.offset || 0);
+      // Unique tie-breaker so pages are stable when timestamps collide.
+      query.addOrderBy(
+        'audit_log.id',
+        isCreatedAtOrder ? sortOrder : 'DESC',
+      );
+      // Fetch one extra row to know whether another page exists.
+      query.limit(limit + 1);
+      query.offset(offset);
 
-      const [logs, total] = await query.getManyAndCount();
+      const [rows, total] = await query.getManyAndCount();
+      const hasMore = rows.length > limit;
+      const logs = hasMore ? rows.slice(0, limit) : rows;
+      const last = logs[logs.length - 1];
+      const nextCursor =
+        hasMore && isCreatedAtOrder && last?.createdAt && last?.id
+          ? encodeAuditLogCursor({
+              createdAt: new Date(last.createdAt),
+              id: last.id,
+            })
+          : null;
 
       return {
         logs,
         total,
-        limit: options.limit || 100,
-        offset: options.offset || 0,
+        limit,
+        offset,
+        nextCursor,
       };
     } catch (error: unknown) {
       this.logger.error(
         `Failed to get audit logs: ${error instanceof Error ? error.message : String(error)}`,
       );
-      return {
-        logs: [],
-        total: 0,
-        limit: options.limit || 100,
-        offset: options.offset || 0,
-      };
+      return empty;
     }
   }
 

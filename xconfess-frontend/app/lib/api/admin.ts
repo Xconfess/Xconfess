@@ -306,6 +306,8 @@ export const adminApi = {
     endDate?: string;
     limit?: number;
     offset?: number;
+    /** Opaque keyset cursor from a previous response's `nextCursor`. */
+    cursor?: string;
   }) => {
     const response = await apiClient.get('/api/admin/audit-logs', {
       params: {
