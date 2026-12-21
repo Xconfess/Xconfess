@@ -53,6 +53,19 @@ export class HashExportDownloadTokens20260723000002
     `);
   }
 
+  /**
+   * Forward-only for data (#2541): the plaintext tokens purged by `up` cannot
+   * be reconstructed, so rolling back only restores the (empty, nullable)
+   * legacy `downloadToken` column. Recovering the plaintext values requires
+   * restoring a pre-migration backup — see
+   * docs/transaction-and-migration-rollback.md#destructive-data-migrations.
+   *
+   * `downloadTokenHash` is deliberately kept: it is owned by
+   * AddDownloadTokenToExportRequests20260422000000 (which runs earlier and
+   * drops it in its own `down`), and it holds the hashes of every download
+   * link issued since this migration. Dropping it here would invalidate all
+   * outstanding export links with no way to recover them.
+   */
   public async down(queryRunner: QueryRunner): Promise<void> {
     if (!(await queryRunner.hasTable('export_requests'))) {
       return;
@@ -60,8 +73,7 @@ export class HashExportDownloadTokens20260723000002
 
     await queryRunner.query(`
       ALTER TABLE "export_requests"
-        ADD COLUMN IF NOT EXISTS "downloadToken" VARCHAR(255) NULL,
-        DROP COLUMN IF EXISTS "downloadTokenHash";
+        ADD COLUMN IF NOT EXISTS "downloadToken" VARCHAR(255) NULL;
     `);
   }
 }

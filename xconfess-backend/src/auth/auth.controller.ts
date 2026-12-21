@@ -30,6 +30,7 @@ import { StepUpDto } from './dto/step-up.dto';
 import { ResetPasswordDto } from './dto/reset-password.dto';
 import { ForgotPasswordDto } from './dto/forgot-password.dto';
 import { LoginDto } from './dto/login.dto';
+import { performPasswordLogin } from './password-login';
 import { JwtAuthGuard } from './jwt-auth.guard';
 import { GetUser } from './get-user.decorator';
 import { User } from '../user/entities/user.entity';
@@ -250,36 +251,8 @@ export class AuthController {
   })
   @ApiResponse({ status: 401, description: 'Invalid credentials.' })
   @ApiResponse({ status: 429, description: 'Too many login attempts.' })
-  async login(
-    @Body() loginDto: LoginDto,
-  ): Promise<any> {
-    try {
-      const validated = await this.authService.validateUser(
-        loginDto.email,
-        loginDto.password,
-      );
-
-      if (!validated) {
-        throw new UnauthorizedException('Invalid credentials');
-      }
-
-      const dbUser = await (this as any).authService.userService.findByEmail(loginDto.email);
-      if (dbUser && dbUser.totpEnabled) {
-        return { twoFactorRequired: true, userId: dbUser.id };
-      }
-
-      const result = await this.authService.login(loginDto.email, loginDto.password);
-      if (!result) {
-        throw new UnauthorizedException('Invalid credentials');
-      }
-      return result;
-    } catch (error) {
-      if (error instanceof HttpException) {
-        throw error;
-      }
-      const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-      throw new BadRequestException('Login failed: ' + errorMessage);
-    }
+  async login(@Body() loginDto: LoginDto): Promise<any> {
+    return performPasswordLogin(this.authService, loginDto);
   }
 
   @Get('me')

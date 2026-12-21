@@ -27,6 +27,11 @@ export class AddConfessionAnonymousUserIndex20260927000002
   name = 'AddConfessionAnonymousUserIndex20260927000002';
 
   public async up(queryRunner: QueryRunner): Promise<void> {
+    // On an empty database this migration sorts before the one that creates
+    // "anonymous_confessions" (its class-name timestamp is shorter). Skip it there;
+    // ReapplyOutOfOrderMigrations2026121700000 applies it once the table exists.
+    if (!(await queryRunner.hasTable('anonymous_confessions'))) return;
+
     await queryRunner.query(
       `CREATE INDEX IF NOT EXISTS idx_anonymous_confessions_anonymous_user_id ON "anonymous_confessions" ("anonymous_user_id");`,
     );

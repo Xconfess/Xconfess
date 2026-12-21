@@ -31,6 +31,7 @@ describe('NotificationGateway admission limits and fanout backpressure (#2392, #
   let notificationService: {
     getUserNotifications: jest.Mock;
     shouldDeliverRealtime: jest.Mock;
+    isRecipientAuthorized: jest.Mock;
   };
   let serverUrl: string;
   const open: Socket[] = [];
@@ -41,6 +42,7 @@ describe('NotificationGateway admission limits and fanout backpressure (#2392, #
         .fn()
         .mockResolvedValue({ notifications: [], unreadCount: 0 }),
       shouldDeliverRealtime: jest.fn().mockResolvedValue(true),
+      isRecipientAuthorized: jest.fn().mockResolvedValue(true),
     };
 
     const moduleFixture: TestingModule = await Test.createTestingModule({

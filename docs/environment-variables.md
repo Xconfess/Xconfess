@@ -55,6 +55,7 @@ process with an actionable error.
 | `DB_IDLE_TIMEOUT_MS` / `DB_CONN_TIMEOUT_MS` | env-specific | No | Pool timeouts. |
 | `TYPEORM_SYNCHRONIZE` | `false` | No | Auto-sync schema. Local only. |
 | `TYPEORM_MIGRATIONS_RUN` | `false` (`true` in prod) | No | Run migrations on boot. |
+| `MIGRATION_LOCK_TIMEOUT_MS` | `600000` | No | How long a booting instance (or `backend:migration:run`) waits for another process to finish migrations before failing with the lock holder's pid. See [migration-locking.md](migration-locking.md). |
 | `JWT_SECRET_ROTATION_OVERLAP_SECONDS` | `86400` | No | Maximum age of tokens presented with `JWT_PREVIOUS_SECRET`. |
 | `ENCRYPTION_CURRENT_KEY_VERSION` | `v1` | No | Active envelope key version (`v1`, `v2`, …). |
 | `EMAIL_ENCRYPTION_KEY` | test-only 32-byte string | **Yes** | Encrypts stored email fields. |
