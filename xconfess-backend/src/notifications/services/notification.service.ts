@@ -234,6 +234,30 @@ export class NotificationService {
   }
 
   /**
+   * Issue #2529: whether `userId` still names an account that may receive
+   * private realtime notifications. Evaluated at delivery time (not enqueue
+   * time) so a notification queued before the account was deleted or
+   * deactivated is not pushed to it. Fails closed on malformed ids and
+   * lookup errors.
+   */
+  async isRecipientAuthorized(userId: string): Promise<boolean> {
+    const id = Number(userId);
+    if (!Number.isSafeInteger(id) || id <= 0) {
+      return false;
+    }
+
+    try {
+      const user = await this.userRepository.findOne({
+        where: { id },
+        select: { id: true, is_active: true },
+      });
+      return !!user && user.is_active !== false;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
    * Check whether a user should receive an email notification.
    * Pulls fresh preferences from DB to avoid stale cached decisions.
    */

@@ -114,6 +114,10 @@ export class NotificationGateway
           socket.data = socket.data || {};
           socket.data.userId = String(payload.sub);
           socket.data.username = payload.username;
+          // Remember when this socket's session was issued so delivery can
+          // re-check it against later revocations (#2529).
+          socket.data.sessionIssuedAt =
+            typeof payload.iat === 'number' ? payload.iat : undefined;
           return next();
         } catch {
           return next(new Error('Authentication failed'));
@@ -401,32 +405,123 @@ export class NotificationGateway
     return this.fanoutQueue.snapshot();
   }
 
+  /**
+   * Runs when the job leaves the fanout queue, not when it was enqueued, so
+   * every authorization decision below reflects the state at send time
+   * (#2529). A notification queued — or already in flight — before the
+   * recipient's sessions were revoked, the account was deactivated, or a
+   * socket stopped belonging to the recipient is not delivered to sockets
+   * that are no longer authorised.
+   */
   private async deliverNotificationToUser(userId: string, notification: any) {
-    const shouldDeliver = await this.notificationService.shouldDeliverRealtime(
-      userId,
-      notification.type,
-    );
-    if (!shouldDeliver) {
-      this.logger.log(
-        `Realtime notification suppressed for user ${userId} (preference check)`,
+    const recipientId = String(userId);
+
+    const payloadOwner = notification?.userId;
+    if (
+      payloadOwner !== undefined &&
+      payloadOwner !== null &&
+      String(payloadOwner) !== recipientId
+    ) {
+      this.logger.warn(
+        `Realtime notification suppressed for user ${recipientId} (payload recipient mismatch)`,
       );
       return;
     }
 
-    const userRoom = `${USER_ROOM_PREFIX}${userId}`;
-    const accepted = this.backpressure.enqueue(notification);
-    if (accepted) {
-      this.server.to(userRoom).emit('new-notification', notification);
+    const shouldDeliver = await this.notificationService.shouldDeliverRealtime(
+      recipientId,
+      notification?.type,
+    );
+    if (!shouldDeliver) {
+      this.logger.log(
+        `Realtime notification suppressed for user ${recipientId} (preference check)`,
+      );
+      return;
     }
 
-    // Also send updated unread count
+    const recipientAuthorized =
+      await this.notificationService.isRecipientAuthorized(recipientId);
+    if (!recipientAuthorized) {
+      this.logger.warn(
+        `Realtime notification suppressed for user ${recipientId} (recipient no longer authorized)`,
+      );
+      return;
+    }
+
     const { unreadCount } = await this.notificationService.getUserNotifications(
-      userId,
+      recipientId,
       { page: 1, limit: 1, unreadOnly: true },
     );
 
+    // Last authorization step: nothing is awaited between resolving the
+    // authorised sockets and emitting to them.
+    const socketIds = await this.resolveAuthorizedSocketIds(recipientId);
+    if (socketIds.length === 0) {
+      return;
+    }
+
+    const target = this.server.to(socketIds);
+    const accepted = this.backpressure.enqueue(notification);
+    if (accepted) {
+      target.emit('new-notification', notification);
+    }
+
     this.backpressure.enqueue({ count: unreadCount }, true);
-    this.server.to(userRoom).emit('unread-count', { count: unreadCount });
+    target.emit('unread-count', { count: unreadCount });
+  }
+
+  /**
+   * Returns the ids of sockets in the recipient's private room that are still
+   * authorised to receive it, evicting any that are not: sockets whose
+   * authenticated owner differs from the room owner, and sockets whose
+   * session was revoked after they connected.
+   */
+  private async resolveAuthorizedSocketIds(
+    recipientId: string,
+  ): Promise<string[]> {
+    const userRoom = `${USER_ROOM_PREFIX}${recipientId}`;
+    const sockets = await this.server.in(userRoom).fetchSockets();
+
+    const verdicts = await Promise.all(
+      sockets.map(async (socket) => {
+        const owner = socket.data?.userId;
+        if (owner === undefined || String(owner) !== recipientId) {
+          return { socket, reason: 'recipient_mismatch' as const };
+        }
+        const revoked = await isWsSessionRevoked(
+          this.sessionRevocationService,
+          { sub: recipientId, iat: socket.data?.sessionIssuedAt },
+        );
+        return {
+          socket,
+          reason: revoked ? ('session_revoked' as const) : null,
+        };
+      }),
+    );
+
+    const authorized: string[] = [];
+    for (const { socket, reason } of verdicts) {
+      if (!reason) {
+        authorized.push(socket.id);
+        continue;
+      }
+
+      this.wsLogger.logSubscriptionRejected({
+        socketId: socket.id,
+        userId: recipientId,
+        channel: userRoom,
+        reason: `Delivery-time authorization failed (${reason})`,
+      });
+      socket.emit('subscription:revoked', {
+        channel: userRoom,
+        reason,
+        timestamp: new Date().toISOString(),
+      });
+      socket.leave(userRoom);
+      socket.disconnect(true);
+    }
+
+    return authorized;
   }
 
   getBackpressureSnapshot() {

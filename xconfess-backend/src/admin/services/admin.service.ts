@@ -16,6 +16,10 @@ import { AuditActionType } from "../../audit-log/audit-log.entity";
 import { Request } from "express";
 import { decryptConfession } from "../../utils/confession-encryption";
 import { EventEmitter2 } from "@nestjs/event-emitter";
+import {
+  USER_ROLE_CHANGED_EVENT,
+  UserRoleChangedEvent,
+} from "../realtime/user-role-changed.event";
 import { UserAnonymousUser } from "../../user/entities/user-anonymous-link.entity";
 import { ConfigService } from "@nestjs/config";
 import { Tip } from "../../tipping/entities/tip.entity";
@@ -590,7 +594,11 @@ export class AdminService {
       throw new ForbiddenException("Self-escalation is not permitted");
     }
 
-    return this.runInModerationTransaction(async (manager) => {
+    // Assigned inside the transaction callback; the cast keeps TS from
+    // narrowing it to `null` at the post-commit check below.
+    let roleChange = null as UserRoleChangedEvent | null;
+
+    const result = await this.runInModerationTransaction(async (manager) => {
       const userRepo = manager.getRepository(User);
       const user = await userRepo.findOne({ where: { id: userId } });
 
@@ -645,8 +653,17 @@ export class AdminService {
         manager,
       );
 
+      roleChange = { userId, previousRole, newRole: role };
       return saved;
     });
+
+    // Emit only after the transaction has committed so realtime listeners
+    // (e.g. AdminGateway) never act on a role change that was rolled back.
+    if (roleChange) {
+      this.eventEmitter.emit(USER_ROLE_CHANGED_EVENT, roleChange);
+    }
+
+    return result;
   }
 
   /**

@@ -5,6 +5,7 @@ import {
   NormalizedAuthError,
 } from "@/lib/normalizeAuthError";
 import { getOrCreateRequestId } from "@/app/lib/utils/requestId";
+import { LOGIN_ATTEMPT_FAILED_MESSAGE } from "@/app/lib/utils/errorHandler";
 import { methodNotAllowedHandlers, resolveBackendRoute } from "@/app/lib/api/proxy";
 
 const SESSION_COOKIE_NAME = "xconfess_session";
@@ -132,11 +133,40 @@ export async function POST(request: Request) {
         }, backend.requestId);
 
         if (!result.success) {
-            return createErrorResponse(result.normalized!, requestId);
+            return createErrorResponse(
+                mapLoginFailure(result.normalized!),
+                requestId,
+            );
         }
 
         const data = result.data as Record<string, unknown>;
-        const token = data.access_token as string;
+
+        // Accounts with TOTP enabled get a second-factor challenge instead of
+        // a token. Never mint a session cookie without a real token (#2527).
+        if (data?.twoFactorRequired === true) {
+            return createErrorResponse(
+                {
+                    type: "TERMINAL",
+                    code: "TWO_FACTOR_REQUIRED",
+                    message:
+                        "Two-factor authentication is required for this account.",
+                    retryable: false,
+                    originalStatus: 401,
+                },
+                requestId,
+            );
+        }
+
+        const token = data?.access_token;
+        if (typeof token !== "string" || token.length === 0) {
+            return createErrorResponse(
+                normalizeAuthError({
+                    status: 502,
+                    message: "Invalid response from authentication service.",
+                }),
+                requestId,
+            );
+        }
 
         // Set secure session cookie
         const cookieStore = await cookies();
@@ -220,6 +250,25 @@ export async function DELETE() {
 }
 
 export const { PUT, PATCH } = methodNotAllowedHandlers(["GET", "POST", "DELETE"]);
+
+/**
+ * Login-specific error mapping (#2527). A 401 from the backend login route
+ * means the credentials were rejected, not that a session expired, so it must
+ * not surface the generic "session expired" copy. Everything else keeps the
+ * shared normalisation (TRANSIENT 5xx/429, TERMINAL 4xx).
+ */
+function mapLoginFailure(normalized: NormalizedAuthError): NormalizedAuthError {
+  if (normalized.originalStatus === 401) {
+    return {
+      type: "TERMINAL",
+      code: "INVALID_CREDENTIALS",
+      message: LOGIN_ATTEMPT_FAILED_MESSAGE,
+      retryable: false,
+      originalStatus: 401,
+    };
+  }
+  return normalized;
+}
 
 /**
  * Convert normalized auth error to JSON response.
