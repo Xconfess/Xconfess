@@ -412,10 +412,21 @@ describe("internalProxyErrorResponse", () => {
     expect(res.status).toBe(500);
   });
 
-  it("uses the Error message when cause is an Error", async () => {
-    const res = internalProxyErrorResponse(ctx, new Error("Unexpected crash"));
+  it("uses the Error message when the cause carries an explicit status", async () => {
+    const cause = Object.assign(new Error("Server misconfiguration"), { status: 503 });
+    const res = internalProxyErrorResponse(ctx, cause);
+    expect(res.status).toBe(503);
     const body = await bodyOf(res);
-    expect(body.message).toBe("Unexpected crash");
+    expect(body.message).toBe("Server misconfiguration");
+  });
+
+  it("hides raw runtime Error messages, which may quote upstream bodies", async () => {
+    const res = internalProxyErrorResponse(
+      ctx,
+      new SyntaxError(`Unexpected token '<', "<html>secret" is not valid JSON`),
+    );
+    const body = await bodyOf(res);
+    expect(body.message).toBe("Internal server error");
   });
 
   it('returns "Internal server error" for non-Error cause', async () => {

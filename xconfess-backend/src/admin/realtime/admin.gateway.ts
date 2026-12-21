@@ -10,7 +10,9 @@ import {
 import { Server, Socket } from 'socket.io';
 import { JwtService } from '@nestjs/jwt';
 import { UserService } from '../../user/user.service';
-import { Logger, UseGuards } from '@nestjs/common';
+import { Logger, Optional, UseGuards } from '@nestjs/common';
+import { SessionRevocationService } from '../../auth/session-revocation.service';
+import { isWsSessionRevoked } from '../../auth/ws-session-revocation';
 import { ConfigService } from '@nestjs/config';
 import { UserRole } from '../../user/entities/user.entity';
 import { WsJwtGuard } from '../../auth/guards/ws-jwt.guard';
@@ -18,6 +20,7 @@ import { WsRolesGuard } from '../../auth/guards/ws-roles.guard';
 import { WsRoles } from '../../auth/decorators/ws-roles.decorator';
 import { WebSocketLogger } from '../../websocket/websocket.logger';
 import { JwtPayload } from '../../auth/interfaces/jwt-payload.interface';
+import { WsSubscriptionLimiter } from '../../websocket/ws-subscription-limiter';
 
 const ADMIN_ROOM = 'admin:events';
 
@@ -42,6 +45,7 @@ interface AdminSocketData {
 @WebSocketGateway({ namespace: 'admin' })
 export class AdminGateway implements OnGatewayConnection, OnGatewayDisconnect {
   private readonly logger = new Logger(AdminGateway.name);
+  private readonly subscriptionLimiter = new WsSubscriptionLimiter();
 
   @WebSocketServer()
   server: Server;
@@ -51,6 +55,8 @@ export class AdminGateway implements OnGatewayConnection, OnGatewayDisconnect {
     private readonly userService: UserService,
     private readonly wsLogger: WebSocketLogger,
     private readonly configService: ConfigService,
+    @Optional()
+    private readonly sessionRevocationService?: SessionRevocationService,
   ) {}
 
   private extractSocketToken(client: Socket): string | null {
@@ -98,6 +104,15 @@ export class AdminGateway implements OnGatewayConnection, OnGatewayDisconnect {
       }
 
       const payload = this.jwtService.verify<AdminSocketJwtPayload>(token);
+      if (await isWsSessionRevoked(this.sessionRevocationService, payload)) {
+        this.wsLogger.logSubscriptionRejected({
+          socketId: client.id,
+          channel: ADMIN_ROOM,
+          reason: 'Session revoked',
+        });
+        client.disconnect(true);
+        return;
+      }
       const userId = this.resolveJwtUserId(payload);
 
       if (userId === null) {
@@ -148,6 +163,7 @@ export class AdminGateway implements OnGatewayConnection, OnGatewayDisconnect {
   }
 
   handleDisconnect(@ConnectedSocket() client: Socket) {
+    this.subscriptionLimiter.release(client.id);
     const socketData = this.getSocketData(client);
     this.logger.log(
       `Admin disconnected: ${socketData.userId ?? 'unknown'} (${client.id})`,
@@ -161,12 +177,18 @@ export class AdminGateway implements OnGatewayConnection, OnGatewayDisconnect {
     @ConnectedSocket() client: Socket,
     @MessageBody() _data: unknown,
   ) {
+    const limit = this.subscriptionLimiter.allow(client.id);
+    if (!limit.allowed) {
+      client.emit('subscription:rejected', limit.payload);
+      return;
+    }
     const userId = this.getSocketData(client).userId;
     this.wsLogger.logSubscriptionGranted({
       socketId: client.id,
       userId,
       channel: ADMIN_ROOM,
     });
+    void client.join(ADMIN_ROOM);
     client.emit('subscription:confirmed', {
       channel: ADMIN_ROOM,
       timestamp: new Date().toISOString(),
@@ -177,6 +199,11 @@ export class AdminGateway implements OnGatewayConnection, OnGatewayDisconnect {
   @WsRoles(UserRole.ADMIN)
   @SubscribeMessage('unsubscribe:admin-events')
   async handleAdminUnsubscribe(@ConnectedSocket() client: Socket) {
+    const limit = this.subscriptionLimiter.allow(client.id);
+    if (!limit.allowed) {
+      client.emit('subscription:rejected', limit.payload);
+      return;
+    }
     const socketData = this.getSocketData(client);
     await client.leave(ADMIN_ROOM);
     this.logger.log(
@@ -189,12 +216,46 @@ export class AdminGateway implements OnGatewayConnection, OnGatewayDisconnect {
   }
 
   emitNewReport(payload: any) {
-    this.server.to(ADMIN_ROOM).emit('new-report', payload);
+    this.server.to(ADMIN_ROOM).emit('new-report', this.serializeNewReport(payload));
   }
   emitReportUpdated(payload: any) {
-    this.server.to(ADMIN_ROOM).emit('report-updated', payload);
+    this.server.to(ADMIN_ROOM).emit('report-updated', this.serializeReportUpdated(payload));
   }
   emitReportsBulkUpdated(payload: any) {
-    this.server.to(ADMIN_ROOM).emit('reports-bulk-updated', payload);
+    this.server.to(ADMIN_ROOM).emit('reports-bulk-updated', this.serializeBulkUpdated(payload));
+  }
+
+  private serializeNewReport(payload: any) {
+    return {
+      id: payload?.id,
+      confessionId: payload?.confessionId ?? payload?.confession_id,
+      commentId: payload?.commentId ?? payload?.comment_id ?? null,
+      reason: payload?.reason,
+      status: payload?.status,
+      createdAt: payload?.createdAt ?? payload?.created_at,
+    };
+  }
+
+  private serializeReportUpdated(payload: any) {
+    return {
+      id: payload?.id,
+      status: payload?.status,
+      moderatorId: payload?.moderatorId ?? payload?.moderator_id,
+      resolvedAt: payload?.resolvedAt ?? payload?.resolved_at,
+      updatedAt: payload?.updatedAt ?? payload?.updated_at,
+    };
+  }
+
+  private serializeBulkUpdated(payload: any) {
+    return {
+      reportIds: Array.isArray(payload?.reportIds)
+        ? payload.reportIds
+        : Array.isArray(payload?.ids)
+          ? payload.ids
+          : [],
+      status: payload?.status,
+      moderatorId: payload?.moderatorId ?? payload?.moderator_id,
+      updatedAt: payload?.updatedAt ?? payload?.updated_at,
+    };
   }
 }

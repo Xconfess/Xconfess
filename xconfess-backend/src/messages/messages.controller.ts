@@ -9,8 +9,10 @@ import {
   Query,
   Req,
   UseGuards,
+  UseInterceptors,
   Headers,
 } from '@nestjs/common';
+import { ResponseSizeInterceptor } from '../common/interceptors/response-size.interceptor';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { OwnershipGuard } from '../common/guards/ownership.guard';
 import { Ownership } from '../common/decorators/ownership.decorator';
@@ -22,6 +24,7 @@ import { RateLimit } from '../auth/guard/rate-limit.decorator';
 import { DeprecatedApi } from '../common/decorators/deprecated-api.decorator';
 
 @Controller('messages')
+@UseInterceptors(ResponseSizeInterceptor)
 @UseGuards(JwtAuthGuard)
 export class MessagesController {
   constructor(private readonly messagesService: MessagesService) {}

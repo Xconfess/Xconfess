@@ -2,6 +2,9 @@ import { QueryRunner } from 'typeorm';
 import { AddNotificationRecipientUnreadIndexes20261016000001 } from '../../migrations/20261016000001-add-notification-recipient-unread-indexes';
 import { AddMessageHistoryPaginationIndexes20260927000001 } from '../../migrations/20260927000001-add-message-history-pagination-indexes';
 import { AddConfessionAnonymousUserIndex20260927000002 } from '../../migrations/20260927000002-add-confession-anonymous-user-index';
+import { AddMessageIdempotencyKey20261022000001 } from '../../migrations/20261022000001-add-message-idempotency-key';
+import { ReapplyOutOfOrderMigrations2026121700000 } from '../../migrations/20261217-reapply-out-of-order-migrations';
+import { AddVersionToReports20260927000001 } from '../migrations/20260927000001-add-version-to-reports';
 
 const CREATE_INDEX_RE = /CREATE INDEX IF NOT EXISTS\s+(\w+)/gi;
 const DROP_INDEX_RE = /DROP INDEX IF EXISTS\s+(\w+)/gi;
@@ -21,7 +24,13 @@ class RecordingQueryRunner {
     private readonly columns: Record<string, string[]> = {
       notifications: ['userId', 'isRead', 'createdAt', 'type'],
     },
+    /** Tables that exist; undefined means every table exists. */
+    private readonly tables?: string[],
   ) {}
+
+  async hasTable(table: string): Promise<boolean> {
+    return this.tables === undefined || this.tables.includes(table);
+  }
 
   async query(sql: string, params?: unknown[]): Promise<unknown> {
     if (sql.includes('information_schema.columns')) {
@@ -145,6 +154,53 @@ describe('index migrations (#1986, #1987) — coverage and rollback', () => {
       expect(downRunner.queries.join('\n')).toContain(
         'DROP INDEX IF EXISTS idx_anonymous_confessions_anonymous_user_id',
       );
+    });
+  });
+
+  describe('migrations that sort before their table is created (#2540)', () => {
+    const outOfOrder = [
+      new AddMessageHistoryPaginationIndexes20260927000001(),
+      new AddVersionToReports20260927000001(),
+      new AddConfessionAnonymousUserIndex20260927000002(),
+      new AddMessageIdempotencyKey20261022000001(),
+    ];
+
+    it('skip themselves on an empty database instead of aborting the run', async () => {
+      for (const migration of outOfOrder) {
+        const runner = new RecordingQueryRunner(undefined, []);
+        await expect(
+          migration.up(runner as unknown as QueryRunner),
+        ).resolves.toBeUndefined();
+        expect(runner.queries).toEqual([]);
+      }
+    });
+
+    it('are re-applied by the catch-up migration once their tables exist', async () => {
+      const runner = new RecordingQueryRunner();
+      await new ReapplyOutOfOrderMigrations2026121700000().up(
+        runner as unknown as QueryRunner,
+      );
+      const sql = runner.queries.join('\n');
+      expect(sql).toContain('idx_messages_thread_history');
+      expect(sql).toContain('idx_messages_sender_history');
+      expect(sql).toContain('ADD COLUMN IF NOT EXISTS "version"');
+      expect(sql).toContain('idx_anonymous_confessions_anonymous_user_id');
+      expect(sql).toContain('"IDX_messages_idempotency_key"');
+      // Every statement is idempotent, so deployed databases are untouched.
+      for (const statement of runner.queries.filter((q) => /^\s*(CREATE|ALTER)/i.test(q))) {
+        expect(statement).toMatch(/IF NOT EXISTS/i);
+      }
+    });
+
+    it('catch-up skips tables that still do not exist', async () => {
+      const runner = new RecordingQueryRunner(undefined, ['reports']);
+      await new ReapplyOutOfOrderMigrations2026121700000().up(
+        runner as unknown as QueryRunner,
+      );
+      const sql = runner.queries.join('\n');
+      expect(sql).toContain('"version"');
+      expect(sql).not.toContain('messages');
+      expect(sql).not.toContain('anonymous_confessions');
     });
   });
 });

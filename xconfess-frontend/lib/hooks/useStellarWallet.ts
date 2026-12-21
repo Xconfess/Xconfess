@@ -49,6 +49,7 @@ export function useStellarWallet() {
 
       setAnchorError(null);
       wallet.clearError();
+      const txId = wallet.beginTransaction("signed");
       try {
         const timestamp = Date.now();
         const hash = hashConfession(content, timestamp);
@@ -68,6 +69,8 @@ export function useStellarWallet() {
         const userError = stellarError.actionable || stellarError.message;
         setAnchorError(userError);
         return { success: false, error: userError };
+      } finally {
+        wallet.endTransaction(txId);
       }
     },
     [wallet],

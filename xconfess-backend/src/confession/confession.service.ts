@@ -1,3 +1,5 @@
+import { decodeSignedCursor, encodeSignedCursor } from '../common/pagination/signed-cursor';
+import { toFeedCursorPosition } from '../common/pagination/feed-ordering';
 import {
   Injectable,
   BadRequestException,
@@ -9,13 +11,10 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import {
-  decodeCursor,
-  encodeCursor,
   CursorPaginatedResponseDto,
   PAGINATION,
   applyFeedTieBreakers,
   applyNewestFeedOrder,
-  encodeFeedCursor,
   feedKeysetPredicate,
 } from '../common/pagination';
 import { Brackets } from 'typeorm';
@@ -499,7 +498,7 @@ export class ConfessionService {
       qb.andWhere('confession.gender = :gender', { gender: dto.gender });
     }
 
-    const offset = this.applyFeedCursor(qb, sort, dto.cursor, dto.page, limit);
+    const offset = this.applyFeedCursor(qb, sort, dto.cursor, dto.page, limit, this.feedContext(sort, { gender: dto.gender }));
 
     if (sort === SortOrder.TRENDING) {
       qb.addSelect(
@@ -543,7 +542,7 @@ export class ConfessionService {
 
     const response = new CursorPaginatedResponseDto(
       decryptedItems,
-      this.buildFeedNextCursor(items, limit, sort, offset),
+      this.buildFeedNextCursor(items, limit, sort, offset, this.feedContext(sort, { gender: dto.gender })),
       hasMore,
       limit,
     );
@@ -1143,6 +1142,7 @@ export class ConfessionService {
       dto.cursor,
       dto.page,
       limit,
+      this.feedContext(sort, { gender: dto.gender, status: dto.status }),
     );
 
     if (sort === SortOrder.TRENDING) {
@@ -1185,7 +1185,7 @@ export class ConfessionService {
 
     return new CursorPaginatedResponseDto(
       decryptedItems,
-      this.buildFeedNextCursor(items, limit, sort, offset),
+      this.buildFeedNextCursor(items, limit, sort, offset, this.feedContext(sort, { gender: dto.gender, status: dto.status })),
       hasMore,
       limit,
     );
@@ -1203,12 +1203,15 @@ export class ConfessionService {
     cursor: string | undefined,
     page: number | undefined,
     limit: number,
+    context: string,
   ): number {
-    const parsed = decodeCursor<{
+    // A cursor is honoured only if this server issued it for this exact sort and filters, and it
+    // has not expired. Anything else is ignored, so the feed starts from the first page (#2553).
+    const parsed = decodeSignedCursor<{
       id: string;
       created_at?: string;
       offset?: number;
-    }>(cursor);
+    }>(cursor, context);
 
     if (sort === SortOrder.NEWEST && parsed?.created_at) {
       // Row comparison lets Postgres seek idx_confessions_feed_keyset directly.
@@ -1234,21 +1237,27 @@ export class ConfessionService {
     return offset;
   }
 
+  /**
+   * The filter context a feed cursor is bound to (#2553). A cursor issued for one sort or
+   * filter set cannot be replayed against another.
+   */
+  private feedContext(sort: SortOrder, filters: { gender?: string; status?: string }): string {
+    return JSON.stringify({ feed: "confessions", sort, gender: filters.gender ?? null, status: filters.status ?? null });
+  }
+
   /** Builds nextCursor from a limit+1 probe; null means the feed is exhausted. */
   private buildFeedNextCursor(
     items: { id: string; created_at: Date }[],
     limit: number,
     sort: SortOrder,
     offset: number,
+    context: string,
   ): string | null {
     if (items.length <= limit) return null;
     const lastItem = items[limit - 1];
     return sort === SortOrder.NEWEST
-      ? encodeFeedCursor({
-          id: lastItem.id,
-          created_at: lastItem.created_at,
-        })
-      : encodeCursor({ id: lastItem.id, offset: offset + limit });
+      ? encodeSignedCursor(toFeedCursorPosition({ id: lastItem.id, created_at: lastItem.created_at }), context)
+      : encodeSignedCursor({ id: lastItem.id, offset: offset + limit }, context);
   }
 
   // Private methods (examples)

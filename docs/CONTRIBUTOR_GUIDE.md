@@ -309,6 +309,16 @@ Closes #1118
 Replace `1118` with the actual issue number you are solving. Do not omit the
 closing keyword when the PR resolves an issue.
 
+## Area Guides
+
+Step-by-step guides for common contribution types. Their commands, paths and
+links are checked by `npm run docs:guides:test`.
+
+- [Adding a NestJS module safely](contributing-nestjs-modules.md)
+- [Frontend proxy route conventions](frontend-proxy-routes.md)
+- [Soroban contract testing and local debugging](soroban-contract-testing-and-debugging.md)
+- [Troubleshooting flaky CI test failures](flaky-ci-troubleshooting.md)
+
 ## Review Handoff
 
 When the PR is ready, use the ready-for-review template:
