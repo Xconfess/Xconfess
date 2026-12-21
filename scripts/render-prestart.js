@@ -198,20 +198,44 @@ async function main() {
 
   await client.connect();
   try {
+    await baselineExistingSchema(client, migrations, { baselineEnabled, migrationsRunEnabled });
+  } finally {
+    await client.end();
+  }
+}
+
+/**
+ * Same PostgreSQL advisory lock the backend takes before running migrations
+ * (MIGRATION_LOCK_KEY in xconfess-backend/src/database/migration-lock.ts:
+ * the ASCII bytes of "xconfess"). Holding it here means two instances
+ * starting together cannot both see an empty history and both baseline it,
+ * and no instance can run migrations while a baseline is half written.
+ */
+const MIGRATION_LOCK_KEY = '8674899827200717683';
+
+/**
+ * Baseline the migrations table of a pre-synchronized database, under the
+ * migration lock. The history is re-read after the lock is acquired, so a
+ * second concurrent caller sees the first caller's rows and skips.
+ *
+ * @returns {Promise<{ action: string, reason: string, inserted: number }>}
+ */
+async function baselineExistingSchema(client, migrations, flags) {
+  await client.query('SELECT pg_advisory_lock($1::bigint);', [MIGRATION_LOCK_KEY]);
+  try {
     const hasUserTable = await tableExists(client, 'user');
     const hasConfessionsTable = await tableExists(client, 'anonymous_confessions');
     const coreTablesPresent = hasUserTable && hasConfessionsTable;
 
     if (!coreTablesPresent) {
       const decision = evaluateBaselineDecision({
-        baselineEnabled,
-        migrationsRunEnabled,
+        ...flags,
         migrationsAvailable: true,
         coreTablesPresent,
         migrationHistoryCount: 0,
       });
       console.log(`Render prestart baseline skipped: ${decision.reason}`);
-      return;
+      return { ...decision, inserted: 0 };
     }
 
     await ensureConfessionReadinessIndexes(client);
@@ -229,8 +253,7 @@ async function main() {
     const migrationHistoryCount = existing.rows[0]?.count ?? 0;
 
     const decision = evaluateBaselineDecision({
-      baselineEnabled,
-      migrationsRunEnabled,
+      ...flags,
       migrationsAvailable: migrations.length > 0,
       coreTablesPresent,
       migrationHistoryCount,
@@ -238,27 +261,37 @@ async function main() {
 
     if (decision.action !== 'baseline') {
       console.log(`Render prestart baseline skipped: ${decision.reason}`);
-      return;
+      return { ...decision, inserted: 0 };
     }
 
     await client.query('BEGIN');
-    for (const migration of migrations) {
-      await client.query(
-        'INSERT INTO "migrations"("timestamp", "name") VALUES ($1, $2);',
-        [migration.timestamp, migration.name],
-      );
+    try {
+      for (const migration of migrations) {
+        await client.query(
+          'INSERT INTO "migrations"("timestamp", "name") VALUES ($1, $2);',
+          [migration.timestamp, migration.name],
+        );
+      }
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw error;
     }
-    await client.query('COMMIT');
     console.log(`Render prestart baselined ${migrations.length} migrations for an existing synchronized schema.`);
-  } catch (error) {
-    await client.query('ROLLBACK').catch(() => undefined);
-    throw error;
+    return { ...decision, inserted: migrations.length };
   } finally {
-    await client.end();
+    await client
+      .query('SELECT pg_advisory_unlock($1::bigint);', [MIGRATION_LOCK_KEY])
+      .catch(() => undefined); // released with the session anyway
   }
 }
 
-module.exports = { evaluateBaselineDecision, loadMigrations };
+module.exports = {
+  evaluateBaselineDecision,
+  loadMigrations,
+  baselineExistingSchema,
+  MIGRATION_LOCK_KEY,
+};
 
 if (require.main === module) {
   main().catch((error) => {

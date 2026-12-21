@@ -50,6 +50,8 @@ export const envValidationSchema = Joi.object({
   TYPEORM_BASELINE_EXISTING_SCHEMA: Joi.string()
     .valid('true', 'false', '1', '0', 'yes', 'no', 'on', 'off')
     .optional(),
+  /** How long a booting instance waits for another to finish migrations. */
+  MIGRATION_LOCK_TIMEOUT_MS: Joi.number().integer().min(1000).optional(),
 
   // ---- Auth ----
   JWT_SECRET: Joi.string().min(32).required().messages({
