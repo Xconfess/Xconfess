@@ -23,6 +23,8 @@ closed — loudly and with a typed, retry-aware error — instead of guessing.
 | `contract-event-fixtures.ts` | One deterministic fixture per registered (topic, version) schema — reused by the fixture-coverage and parity tests. |
 | `contract-event-parser.spec.ts` | Fixture coverage, fixture/registry parity, and error-classification tests. No live Stellar RPC involved — parsing is a pure, synchronous function over already-fetched event data. |
 | `contract-event-parser.doc-parity.spec.ts` | Parses the ABI reference's fixture table and asserts the registry matches it row-for-row — the contract/backend parity test (see below). |
+| `contract-event-indexer.ts` | Batch wrapper implementing the quarantine policy for unknown/future/malformed events and monotonic checkpoint advancement (issue #2575). |
+| `contract-event-indexer.spec.ts` | Tests quarantine/advance behaviour and asserts raw payload values are never logged. |
 
 ## Compatibility matrix
 
@@ -128,6 +130,45 @@ If both tests pass, the contract registry and the backend registry agree,
 because both are pinned to the same doc. A change to either registry that
 isn't reflected in the doc — or a doc change not reflected in the registry —
 fails on whichever side didn't update.
+
+## Unknown and future events: quarantine policy (#2575)
+
+A contract can be upgraded before the backend parser registry is updated. The
+indexer must stay live without guessing at an unknown schema. `indexEventBatch()`
+in `contract-event-indexer.ts` implements the documented policy:
+
+| Parse outcome | Classification | Retryable | Checkpoint |
+| --- | --- | --- | --- |
+| Unregistered topic (including a future topic) | `unknown_topic` — quarantined | No | Advances past it |
+| `event_version` newer than every registered version | `unsupported_version` — quarantined | Yes (replay after parser upgrade) | Advances past it |
+| `event_version` below the known range | `unsupported_version` — quarantined | No (terminal) | Advances past it |
+| Known topic/version, wrong field count | `malformed_payload` — quarantined | No | Advances past it |
+
+Rules:
+
+1. **Fail closed.** Unknown topics, versions and shapes are never decoded into
+   domain events. The typed `ContractEventParseError` from the registry is the
+   single source of classification.
+2. **Quarantine, don't persist.** A quarantined event becomes a metadata-only
+   record: ledger, cursor, reason, error code, retryable flag and topic. Field
+   `values` are never copied into the quarantine record.
+3. **Checkpoint advancement is safe.** `nextCheckpoint` is the highest ledger
+   in the batch (including quarantined events), so one future/malformed event
+   cannot stall every later event. `advanceCheckpoint()` refuses to move a
+   checkpoint backwards, and only refines a cursor at the same ledger.
+4. **Raw payloads are never logged.** The only logger call emits
+   `toSafeParseLogContext()` — code, topic, version, field count and retryable
+   flag. Unexpected parse failures are logged with a generic code and no error
+   message, because provider messages may embed XDR or event bodies. Confession
+   text, message bodies, tokens, keys and raw provider payloads are excluded.
+5. **Replay, not guesswork.** A retryable quarantine (future version) is
+   recovered only after a human registers the new schema and replays from a
+   pre-upgrade snapshot. Non-retryable quarantines stay terminal.
+
+`contract-event-indexer.spec.ts` asserts each outcome, that a later valid event
+is still accepted after an unknown one, that the checkpoint advances past
+quarantined events, and that a secret marker placed in `values` never appears
+in logs or quarantine records.
 
 ## Running the tests
 

@@ -13,12 +13,14 @@ import { Logger, Optional, UseGuards } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import { WsJwtGuard } from '../auth/guards/ws-jwt.guard';
+import { SessionRevocationService } from '../auth/session-revocation.service';
 import { WebSocketLogger } from '../websocket/websocket.logger';
 import {
   WsAuthFailureReason,
   classifyAuthError,
   emitWsAuthFailure,
 } from '../auth/ws-auth-telemetry';
+import { WsSubscriptionLimiter } from '../websocket/ws-subscription-limiter';
 
 const rateLimitMap = new Map<string, { count: number; resetTime: number }>();
 
@@ -39,6 +41,7 @@ export class ReactionsGateway
   server: Server;
 
   private readonly logger = new Logger(ReactionsGateway.name);
+  private readonly subscriptionLimiter = new WsSubscriptionLimiter();
   private readonly maxConnectionsPerIP = 50;
   private readonly rateLimit = {
     maxRequests: 30,
@@ -65,8 +68,15 @@ export class ReactionsGateway
       logSubscriptionRejected: () => undefined,
       logSubscriptionGranted: () => undefined,
     } as unknown as WebSocketLogger,
+    @Optional()
+    sessionRevocationService?: SessionRevocationService,
   ) {
-    this.wsJwtGuard = new WsJwtGuard(this.jwtService);
+    this.wsJwtGuard = new WsJwtGuard(
+      this.jwtService,
+      undefined,
+      undefined,
+      sessionRevocationService,
+    );
   }
 
   afterInit(_server: Server) {
@@ -152,6 +162,7 @@ export class ReactionsGateway
     }
 
     rateLimitMap.delete(client.id);
+    this.subscriptionLimiter.release(client.id);
     this.logger.log(`Client disconnected: ${client.id}`);
   }
 
@@ -283,36 +294,15 @@ export class ReactionsGateway
   }
 
   private checkRateLimit(client: Socket): boolean {
-    const now = Date.now();
-    const limitData = rateLimitMap.get(client.id);
+    const limit = this.subscriptionLimiter.allow(client.id);
+    if (limit.allowed) return true;
 
-    if (!limitData) {
-      rateLimitMap.set(client.id, {
-        count: 1,
-        resetTime: now + this.rateLimit.windowMs,
-      });
-      return true;
-    }
-
-    if (now > limitData.resetTime) {
-      rateLimitMap.set(client.id, {
-        count: 1,
-        resetTime: now + this.rateLimit.windowMs,
-      });
-      return true;
-    }
-
-    if (limitData.count >= this.rateLimit.maxRequests) {
-      this.logger.warn(`Rate limit exceeded for client: ${client.id}`);
-      client.emit('error', {
-        message: 'Rate limit exceeded. Please slow down.',
-        retryAfter: Math.ceil((limitData.resetTime - now) / 1000),
-      });
-      return false;
-    }
-
-    limitData.count++;
-    return true;
+    client.emit('subscription:rejected', limit.payload);
+    client.emit('error', {
+      message: limit.payload.message,
+      retryAfter: limit.payload.retryAfterSeconds,
+    });
+    return false;
   }
 
   getConnectionStats() {

@@ -11,6 +11,7 @@ import {
   Req,
   HttpCode,
   HttpStatus,
+  BadRequestException,
 } from '@nestjs/common';
 import {
   ApiTags,
@@ -34,6 +35,13 @@ import { BulkResolveDto } from './dto/bulk-resolve.dto';
 import { ReportStatus, ReportType } from './entities/report.entity';
 import { AuditActionType } from '../audit-log/audit-log.entity';
 import { AuditLogService } from '../audit-log/audit-log.service';
+import {
+  AuditLogCursor,
+  decodeAuditLogCursor,
+  DEFAULT_AUDIT_LOG_PAGE_SIZE,
+  InvalidAuditLogCursorError,
+  MAX_AUDIT_LOG_PAGE_SIZE,
+} from '../audit-log/audit-log-pagination';
 import { TemplateCategory } from '../comment/entities/moderation-note-template.entity';
 import { UserRole } from '../user/entities/user.entity';
 import { Request } from 'express';
@@ -652,8 +660,25 @@ export class AdminController {
     enum: ['createdAt', 'actor', 'action', 'target'],
   })
   @ApiQuery({ name: 'sortOrder', required: false, enum: ['ASC', 'DESC'] })
-  @ApiQuery({ name: 'limit', required: false, type: Number, example: 100 })
+  @ApiQuery({
+    name: 'limit',
+    required: false,
+    type: Number,
+    example: DEFAULT_AUDIT_LOG_PAGE_SIZE,
+    description: `Page size, clamped to 1..${MAX_AUDIT_LOG_PAGE_SIZE} (default ${DEFAULT_AUDIT_LOG_PAGE_SIZE}).`,
+  })
   @ApiQuery({ name: 'offset', required: false, type: Number, example: 0 })
+  @ApiQuery({
+    name: 'cursor',
+    required: false,
+    type: String,
+    description:
+      'Opaque keyset cursor from a previous response nextCursor. Only valid with sortBy=createdAt; offset is ignored when set.',
+  })
+  @ApiResponse({
+    status: 400,
+    description: 'Invalid cursor, or cursor combined with a sort other than createdAt.',
+  })
   @ApiResponse({
     status: 200,
     description: 'Audit log entries matching the filter.',
@@ -670,6 +695,9 @@ export class AdminController {
           },
         ],
         total: 1,
+        limit: 100,
+        offset: 0,
+        nextCursor: null,
       },
     },
   })
@@ -687,6 +715,7 @@ export class AdminController {
     @Query('endDate') endDate?: string,
     @Query('limit') limit?: string,
     @Query('offset') offset?: string,
+    @Query('cursor') cursor?: string,
   ) {
     const validatedSortBy = validateSortField<AuditLogSortField>(
       sortBy,
@@ -694,6 +723,24 @@ export class AdminController {
       'createdAt',
     );
     const validatedSortOrder = validateSortDirection(sortOrder);
+
+    // Issue #2555: keyset pagination is only stable for the createdAt order.
+    let decodedCursor: AuditLogCursor | undefined;
+    if (cursor !== undefined && cursor !== '') {
+      if (validatedSortBy !== 'createdAt') {
+        throw new BadRequestException(
+          'cursor pagination is only supported with sortBy=createdAt',
+        );
+      }
+      try {
+        decodedCursor = decodeAuditLogCursor(cursor);
+      } catch (error) {
+        if (error instanceof InvalidAuditLogCursorError) {
+          throw new BadRequestException('Invalid audit log cursor');
+        }
+        throw error;
+      }
+    }
 
     const result = await this.auditLogService.findAll({
       userId: adminId,
@@ -707,8 +754,9 @@ export class AdminController {
       sortOrder: validatedSortOrder,
       startDate: startDate ? new Date(startDate) : undefined,
       endDate: endDate ? new Date(endDate) : undefined,
-      limit: parseInt(limit || '100', 10),
+      limit: parseInt(limit || String(DEFAULT_AUDIT_LOG_PAGE_SIZE), 10),
       offset: parseInt(offset || '0', 10),
+      cursor: decodedCursor,
     });
 
     return result;

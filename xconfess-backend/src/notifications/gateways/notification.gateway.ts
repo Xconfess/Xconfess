@@ -13,6 +13,8 @@ import { Logger, Optional, UseGuards } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { WsJwtGuard } from '../../auth/guards/ws-jwt.guard';
+import { SessionRevocationService } from '../../auth/session-revocation.service';
+import { isWsSessionRevoked } from '../../auth/ws-session-revocation';
 import { NotificationService } from '../services/notification.service';
 import { WebSocketLogger } from '../../websocket/websocket.logger';
 import {
@@ -25,6 +27,8 @@ import {
   DEFAULT_FANOUT_CONCURRENCY,
   DEFAULT_FANOUT_MAX_QUEUE,
 } from '../services/notification-fanout-queue';
+import { WsSubscriptionLimiter } from '../../websocket/ws-subscription-limiter';
+import { WsBackpressurePolicy } from '../../websocket/ws-backpressure-policy';
 
 /** Channel prefix for per-user private rooms */
 const USER_ROOM_PREFIX = 'user:';
@@ -43,6 +47,8 @@ export class NotificationGateway
   private readonly logger = new Logger(NotificationGateway.name);
   private userSockets = new Map<string, Set<string>>(); // userId -> Set of socket IDs
   private readonly fanoutQueue: BoundedFanoutQueue;
+  private readonly subscriptionLimiter = new WsSubscriptionLimiter();
+  private readonly backpressure = new WsBackpressurePolicy();
 
   constructor(
     private notificationService: NotificationService,
@@ -51,6 +57,7 @@ export class NotificationGateway
     private readonly wsLogger: WebSocketLogger,
     @Optional() private readonly connectionLimiter?: WsConnectionLimiter,
     @Optional() private readonly operationalMetrics?: OperationalMetricsService,
+    @Optional() private readonly sessionRevocationService?: SessionRevocationService,
   ) {
     this.fanoutQueue = new BoundedFanoutQueue({
       concurrency: this.readPositiveInt(
@@ -98,6 +105,9 @@ export class NotificationGateway
 
           const payload: any = await this.jwtService.verifyAsync(token);
           if (!payload?.sub) {
+            return next(new Error('Authentication failed'));
+          }
+          if (await isWsSessionRevoked(this.sessionRevocationService, payload)) {
             return next(new Error('Authentication failed'));
           }
 
@@ -184,6 +194,7 @@ export class NotificationGateway
 
   handleDisconnect(client: Socket) {
     const userId = client.data.userId;
+    this.subscriptionLimiter.release(client.id);
 
     // No-op for sockets that were rejected and never held a slot.
     this.connectionLimiter?.release(client.id);
@@ -217,6 +228,11 @@ export class NotificationGateway
     @ConnectedSocket() client: Socket,
     @MessageBody() data: { userId?: string },
   ) {
+    const limit = this.subscriptionLimiter.allow(client.id);
+    if (!limit.allowed) {
+      client.emit('subscription:rejected', limit.payload);
+      return;
+    }
     const authenticatedUserId = String(client.data.userId);
     const requestedUserId = data?.userId ? String(data.userId) : null;
 
@@ -269,6 +285,10 @@ export class NotificationGateway
         userId,
         { page: 1, limit: 20, unreadOnly: true },
       );
+      this.backpressure.enqueue(
+        { notifications: result.notifications, unreadCount: result.unreadCount },
+        true,
+      );
       client.emit('notifications:sync', {
         notifications: result.notifications,
         unreadCount: result.unreadCount,
@@ -292,6 +312,11 @@ export class NotificationGateway
    */
   @SubscribeMessage('unsubscribe:user-notifications')
   async handleUnsubscribeUserNotifications(@ConnectedSocket() client: Socket) {
+    const limit = this.subscriptionLimiter.allow(client.id);
+    if (!limit.allowed) {
+      client.emit('subscription:rejected', limit.payload);
+      return;
+    }
     const userId = String(client.data.userId);
     const userRoom = `${USER_ROOM_PREFIX}${userId}`;
     await client.leave(userRoom);
@@ -389,7 +414,10 @@ export class NotificationGateway
     }
 
     const userRoom = `${USER_ROOM_PREFIX}${userId}`;
-    this.server.to(userRoom).emit('new-notification', notification);
+    const accepted = this.backpressure.enqueue(notification);
+    if (accepted) {
+      this.server.to(userRoom).emit('new-notification', notification);
+    }
 
     // Also send updated unread count
     const { unreadCount } = await this.notificationService.getUserNotifications(
@@ -397,7 +425,12 @@ export class NotificationGateway
       { page: 1, limit: 1, unreadOnly: true },
     );
 
+    this.backpressure.enqueue({ count: unreadCount }, true);
     this.server.to(userRoom).emit('unread-count', { count: unreadCount });
+  }
+
+  getBackpressureSnapshot() {
+    return this.backpressure.snapshot();
   }
 
   isUserOnline(userId: string): boolean {

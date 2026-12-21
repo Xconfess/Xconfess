@@ -8,6 +8,35 @@ const mockWsLogger = () => ({
 });
 
 describe('AdminGateway', () => {
+  it('serializes admin report events with an explicit allowlist', () => {
+    const gateway = new AdminGateway(
+      {} as any,
+      {} as any,
+      mockWsLogger() as any,
+      {} as any,
+    );
+    const emit = jest.fn();
+    (gateway as any).server = { to: jest.fn().mockReturnValue({ emit }) };
+
+    gateway.emitNewReport({
+      id: 'r-1',
+      confessionId: 'c-1',
+      reason: 'spam',
+      status: 'PENDING',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      confession: { message: 'private confession body' },
+      reporter: { email: 'private@example.com' },
+    });
+
+    expect(emit).toHaveBeenCalledWith('new-report', {
+      id: 'r-1',
+      confessionId: 'c-1',
+      commentId: null,
+      reason: 'spam',
+      status: 'PENDING',
+      createdAt: '2026-01-01T00:00:00.000Z',
+    });
+  });
   it('emitNewReport broadcasts to admin:events room only', () => {
     const gateway = new AdminGateway(
       {} as any,

@@ -19,6 +19,7 @@ import {
   Optional,
 } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
+import { ResponseSizeInterceptor } from '../common/interceptors/response-size.interceptor';
 import { Request } from 'express';
 import {
   ApiTags,
@@ -79,6 +80,7 @@ const searchValidationPipe = new ValidationPipe({
 
 @ApiTags('Confessions')
 @Controller('confessions')
+@UseInterceptors(ResponseSizeInterceptor)
 @UseInterceptors(SparseFieldsetsInterceptor)
 export class ConfessionController {
   // For testing compatibility: expose getConfessionById

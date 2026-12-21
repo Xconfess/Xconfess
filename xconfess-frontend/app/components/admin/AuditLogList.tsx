@@ -17,6 +17,10 @@ import { queryKeys } from "@/app/lib/api/queryKeys";
 import { Button } from "@/app/components/ui/button";
 
 const limit = 50;
+/** Matches the API's maximum audit-log page size. */
+const EXPORT_PAGE_SIZE = 500;
+/** Hard stop so a misbehaving API cannot make the export loop forever. */
+const MAX_EXPORT_PAGES = 1000;
 type AuditSortField = "createdAt" | "actor" | "action" | "target";
 type SortOrder = "ASC" | "DESC";
 
@@ -146,14 +150,31 @@ export default function AuditLogList() {
   const exportLogs = async () => {
     setIsExportingAll(true);
     try {
-      const exportLimit = Math.max(total, logs.length, limit);
-      const exportData = await adminApi.getAuditLogs({
-        ...params,
-        limit: exportLimit,
-        offset: 0,
-      });
+      // The API bounds each page (see EXPORT_PAGE_SIZE), so walk every page:
+      // keyset cursor for the default createdAt order, offset otherwise.
+      const exported: AuditLog[] = [];
+      let cursor: string | undefined;
+      for (let pageIndex = 0; pageIndex < MAX_EXPORT_PAGES; pageIndex += 1) {
+        const exportData = await adminApi.getAuditLogs({
+          ...params,
+          limit: EXPORT_PAGE_SIZE,
+          ...(sortBy === "createdAt"
+            ? { cursor }
+            : { offset: pageIndex * EXPORT_PAGE_SIZE }),
+        });
+        const pageLogs: AuditLog[] = exportData.logs || [];
+        exported.push(...pageLogs);
+        const nextCursor: string | null | undefined = exportData.nextCursor;
+        const exhausted =
+          pageLogs.length < EXPORT_PAGE_SIZE ||
+          (sortBy === "createdAt"
+            ? !nextCursor
+            : exported.length >= (exportData.total ?? 0));
+        if (exhausted) break;
+        cursor = nextCursor ?? undefined;
+      }
       triggerExport(
-        (exportData.logs || []).map(formatExportRow),
+        exported.map(formatExportRow),
         `audit-logs-${new Date().toISOString().split("T")[0]}.csv`,
       );
     } finally {

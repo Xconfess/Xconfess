@@ -11,6 +11,8 @@ import { Socket } from 'socket.io';
 import { UserService } from '../../user/user.service';
 import { WebSocketLogger } from '../../websocket/websocket.logger';
 import { randomUUID } from 'crypto';
+import { SessionRevocationService } from '../session-revocation.service';
+import { isWsSessionRevoked } from '../ws-session-revocation';
 
 const SENSITIVE_HEADERS = new Set([
   'authorization',
@@ -27,6 +29,7 @@ export class WsJwtGuard implements CanActivate {
     private jwtService: JwtService,
     @Optional() private userService?: UserService,
     @Optional() private websocketLogger?: WebSocketLogger,
+    @Optional() private sessionRevocationService?: SessionRevocationService,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -61,6 +64,23 @@ export class WsJwtGuard implements CanActivate {
           socketId: client.id,
           correlationId,
           msg: 'Verified WS token did not contain a subject',
+        });
+        this.websocketLogger?.logAuthFailure({
+          socketId: client.id,
+          reasonCode,
+          correlationId,
+        });
+        throw this.buildAuthException(reasonCode, correlationId);
+      }
+
+      if (await isWsSessionRevoked(this.sessionRevocationService, payload)) {
+        const reasonCode = 'SESSION_REVOKED';
+        this.logger.warn({
+          event: 'WS_AUTH_FAILURE',
+          reasonCode,
+          socketId: client.id,
+          correlationId,
+          msg: 'WebSocket session has been revoked',
         });
         this.websocketLogger?.logAuthFailure({
           socketId: client.id,

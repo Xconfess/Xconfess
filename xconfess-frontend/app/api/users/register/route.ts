@@ -1,4 +1,4 @@
-import { createApiErrorResponse } from "@/lib/apiErrorHandler";
+import { createApiErrorResponse, isRawRuntimeError } from "@/lib/apiErrorHandler";
 import { methodNotAllowedHandlers, resolveBackendRoute } from "@/app/lib/api/proxy";
 
 export async function POST(request: Request) {
@@ -40,14 +40,17 @@ export async function POST(request: Request) {
       },
     });
   } catch (error) {
-    return createApiErrorResponse(error, {
-      status:
-        error instanceof Error && error.message.includes("BACKEND_API_URL")
-          ? 503
-          : 500,
-      correlationId,
-      route: "POST /api/users/register",
-    });
+    // Our own config error is safe to show; other raw errors are masked.
+    const misconfigured =
+      error instanceof Error && error.message.includes("BACKEND_API_URL");
+    return createApiErrorResponse(
+      misconfigured && isRawRuntimeError(error) ? { message: error.message } : error,
+      {
+        status: misconfigured ? 503 : 500,
+        correlationId,
+        route: "POST /api/users/register",
+      },
+    );
   }
 }
 

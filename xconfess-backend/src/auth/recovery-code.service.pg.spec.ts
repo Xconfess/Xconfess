@@ -2,7 +2,7 @@
  * Recovery code lifecycle against a disposable PostgreSQL database using the
  * real migration. Runs when PG_INTEGRATION=true (or in CI with DB_HOST).
  */
-import { randomUUID } from 'node:crypto';
+import { isolatedName } from '../../test/utils/reliability-postgres';
 import { DataSource } from 'typeorm';
 import { RecoveryCodeService } from './recovery-code.service';
 import { UserRecoveryCode } from './entities/user-recovery-code.entity';
@@ -33,7 +33,7 @@ function memoryCache() {
 }
 
 describePostgres('RecoveryCodeService (PostgreSQL)', () => {
-  const databaseName = `xconfess_recovery_${randomUUID().replace(/-/g, '').slice(0, 16)}`;
+  const databaseName = isolatedName('xconfess_recovery');
   let admin: DataSource;
   let ds: DataSource;
   let service: RecoveryCodeService;
