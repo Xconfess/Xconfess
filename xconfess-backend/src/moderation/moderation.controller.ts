@@ -30,6 +30,12 @@ import {
   InvalidModerationTransitionError,
   TerminalModerationTransitionError,
 } from './moderation-state-machine';
+import {
+  STALE_MODERATION_VERSION_REASON,
+  StaleModerationVersionError,
+} from './moderation-concurrency';
+import { AppException } from '../common/errors/app-exception';
+import { ErrorCode } from '../common/errors/error-codes';
 import { TransitionModerationDto } from './dtos/transition-moderation.dto';
 import { QueryModerationDto } from './dtos/query-moderation.dto';
 
@@ -176,6 +182,11 @@ export class ModerationController {
   @ApiParam({ name: 'id', description: 'Moderation log ID' })
   @ApiResponse({ status: 200, description: 'State transitioned.' })
   @ApiResponse({ status: 400, description: 'Invalid transition for the item\'s current state.' })
+  @ApiResponse({
+    status: 409,
+    description:
+      'Stale write: expectedState/expectedUpdatedAt no longer match the stored item (code CONFLICT, details.reason stale_version). Reload and retry.',
+  })
   async transitionModeration(
     @Param('id') id: string,
     @Body() dto: TransitionModerationDto,
@@ -198,6 +209,10 @@ export class ModerationController {
         dto.reason,
         dto.notes,
         { allowReopen: dto.allowReopen ?? false },
+        {
+          expectedState: dto.expectedState,
+          expectedUpdatedAt: dto.expectedUpdatedAt,
+        },
       );
     } catch (err) {
       if (
@@ -205,6 +220,15 @@ export class ModerationController {
         err instanceof TerminalModerationTransitionError
       ) {
         throw new BadRequestException(err.message);
+      }
+      if (err instanceof StaleModerationVersionError) {
+        throw new AppException(err.message, ErrorCode.CONFLICT, HttpStatus.CONFLICT, {
+          reason: STALE_MODERATION_VERSION_REASON,
+          currentState: err.currentState,
+          currentUpdatedAt: err.currentUpdatedAt
+            ? err.currentUpdatedAt.toISOString()
+            : null,
+        });
       }
       throw err;
     }

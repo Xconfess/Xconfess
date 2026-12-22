@@ -2,6 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import type { Request } from 'express';
 import { UserPublicController } from './user-public.controller';
 import { UserService } from './user.service';
+import { AuthService } from '../auth/auth.service';
 import { CryptoUtil } from '../common/crypto.util';
 import { RegisterDto } from '../auth/dto/register.dto';
 
@@ -29,7 +30,10 @@ describe('UserPublicController (#1730 request id)', () => {
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
       controllers: [UserPublicController],
-      providers: [{ provide: UserService, useValue: mockUserService }],
+      providers: [
+        { provide: UserService, useValue: mockUserService },
+        { provide: AuthService, useValue: {} },
+      ],
     }).compile();
 
     controller = module.get(UserPublicController);

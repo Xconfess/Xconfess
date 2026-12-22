@@ -423,6 +423,64 @@ describe("AdminService", () => {
     );
   });
 
+  describe("updateUserRole role-changed event (#2528)", () => {
+    it("emits user.role.changed after committing an admin demotion", async () => {
+      const user: any = { id: 10, role: "admin", is_active: true };
+      userRepository.findOne.mockResolvedValue(user);
+      userRepository.save.mockImplementation(async (u: any) => u);
+
+      await service.updateUserRole(10, "user" as any, 1, undefined, {} as any);
+
+      expect(eventEmitter.emit).toHaveBeenCalledWith("user.role.changed", {
+        userId: 10,
+        previousRole: "admin",
+        newRole: "user",
+      });
+      // The event fires only once the transaction callback has resolved.
+      const txOrder =
+        reportRepository.manager.transaction.mock.invocationCallOrder[0];
+      const emitOrder = eventEmitter.emit.mock.invocationCallOrder[0];
+      expect(emitOrder).toBeGreaterThan(txOrder);
+    });
+
+    it("emits user.role.changed on promotion to admin", async () => {
+      const user: any = { id: 11, role: "user", is_active: true };
+      userRepository.findOne.mockResolvedValue(user);
+      userRepository.save.mockImplementation(async (u: any) => u);
+
+      await service.updateUserRole(11, "admin" as any, 1, undefined, {} as any);
+
+      expect(eventEmitter.emit).toHaveBeenCalledWith("user.role.changed", {
+        userId: 11,
+        previousRole: "user",
+        newRole: "admin",
+      });
+    });
+
+    it("does not emit when the role is unchanged", async () => {
+      const user: any = { id: 12, role: "admin", is_active: true };
+      userRepository.findOne.mockResolvedValue(user);
+
+      await service.updateUserRole(12, "admin" as any, 1, undefined, {} as any);
+
+      expect(eventEmitter.emit).not.toHaveBeenCalled();
+    });
+
+    it("does not emit when the role change transaction fails", async () => {
+      const user: any = { id: 13, role: "admin", is_active: true };
+      userRepository.findOne.mockResolvedValue(user);
+      userRepository.save.mockImplementation(async (u: any) => u);
+      (moderationService.logAction as jest.Mock).mockRejectedValue(
+        new Error("audit write failed"),
+      );
+
+      await expect(
+        service.updateUserRole(13, "user" as any, 1, undefined, {} as any),
+      ).rejects.toThrow("audit write failed");
+      expect(eventEmitter.emit).not.toHaveBeenCalled();
+    });
+  });
+
   it("getUserHistory returns user + confessions + reports", async () => {
     userRepository.findOne.mockResolvedValue({
       id: 1,

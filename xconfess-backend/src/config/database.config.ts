@@ -2,6 +2,7 @@
 import { TypeOrmModuleOptions } from '@nestjs/typeorm';
 import { ConfigService } from '@nestjs/config';
 import * as path from 'path';
+import { shouldRetryDataSourceError } from '../database/migration-lock';
 
 const TRUE_VALUES = new Set(['true', '1', 'yes', 'on']);
 
@@ -227,7 +228,13 @@ export const getTypeOrmConfig = (
       __dirname + `/../../migrations/[0-9]*.${migrationExtension}`,
       __dirname + `/../migrations/[0-9]*.${migrationExtension}`,
     ],
+    // Executed by createMigrationLockedDataSourceFactory under an advisory
+    // lock, not by TypeORM's unlocked initialize() path (#2539).
     migrationsRun,
+    migrationsTransactionMode: 'all',
+    // A failed migration fails the same way on every retry; fail fast with
+    // its diagnostics instead. Connection errors and lock timeouts retry.
+    toRetry: shouldRetryDataSourceError,
 
     synchronize,
     autoLoadEntities: true,

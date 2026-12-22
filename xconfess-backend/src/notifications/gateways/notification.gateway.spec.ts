@@ -46,6 +46,7 @@ describe('Notification websocket auth regression coverage', () => {
         unreadCount: 0,
       }),
       shouldDeliverRealtime: jest.fn().mockResolvedValue(true),
+      isRecipientAuthorized: jest.fn().mockResolvedValue(true),
     };
     const configService = {
       get: jest.fn((_key: string, fallback: unknown) => fallback),
@@ -274,8 +275,12 @@ describe('Notification websocket auth regression coverage', () => {
   it('sends notification events only to the authenticated user room', async () => {
     const { gateway } = createGateway();
     const roomEmitter = { emit: jest.fn() };
+    const fetchSockets = jest
+      .fn()
+      .mockResolvedValue([{ id: 'socket-1', data: { userId: 'user-1' } }]);
     gateway.server = {
       to: jest.fn().mockReturnValue(roomEmitter),
+      in: jest.fn().mockReturnValue({ fetchSockets }),
     } as any;
     gateway.notificationService.getUserNotifications = jest
       .fn()
@@ -283,7 +288,8 @@ describe('Notification websocket auth regression coverage', () => {
 
     await gateway.sendNotificationToUser('user-1', { id: 'notif-1' });
 
-    expect(gateway.server.to).toHaveBeenCalledWith('user:user-1');
+    expect(gateway.server.in).toHaveBeenCalledWith('user:user-1');
+    expect(gateway.server.to).toHaveBeenCalledWith(['socket-1']);
     expect(roomEmitter.emit).toHaveBeenCalledWith('new-notification', { id: 'notif-1' });
     expect(roomEmitter.emit).toHaveBeenCalledWith('unread-count', { count: 3 });
   });

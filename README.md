@@ -383,8 +383,21 @@ DB_HOST=127.0.0.1 DB_PORT=55433 DB_READ_HOST=127.0.0.1 \
   DB_PASSWORD=unused DB_NAME=xconfess_migration_smoke \
   npm run backend:migration:smoke
 
+# Same database, now migrated: compare it with the TypeORM entities.
+DB_HOST=127.0.0.1 DB_PORT=55433 DB_READ_HOST=127.0.0.1 \
+  DB_READ_PORT=55433 DB_USERNAME=postgres \
+  DB_PASSWORD=unused DB_NAME=xconfess_migration_smoke \
+  npm run backend:schema:drift
+
 docker stop xconfess-migration-smoke
 ```
+
+`backend:schema:drift` fails when the migrated schema differs from the
+entities: missing tables, columns, indexes or unique constraints, or
+differences in type, nullability, enum values or primary key. Differences
+that are intended, or that predate the check, are listed with a reason in
+`xconfess-backend/src/database/schema-drift.exceptions.ts`. See
+[docs/database-schema-drift.md](docs/database-schema-drift.md).
 
 The smoke command refuses a database with existing public tables so it cannot
 silently test an already-initialized schema. If a migration fails, the output

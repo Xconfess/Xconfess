@@ -47,6 +47,7 @@ describe('WebSocket Event Contracts & Authorization Invariants (#2228)', () => {
           unreadCount: 0,
         }),
         shouldDeliverRealtime: jest.fn().mockResolvedValue(true),
+        isRecipientAuthorized: jest.fn().mockResolvedValue(true),
       };
       const configService: any = {
         get: jest.fn().mockReturnValue('http://localhost:3000'),
@@ -130,8 +131,12 @@ describe('WebSocket Event Contracts & Authorization Invariants (#2228)', () => {
 
     it('sendNotificationToUser delivers to isolated user room with constant preview for messages', async () => {
       const mockRoom = { emit: jest.fn() };
+      const fetchSockets = jest
+        .fn()
+        .mockResolvedValue([{ id: 'sock-1001', data: { userId: '1001' } }]);
       (gateway as any).server = {
         to: jest.fn().mockReturnValue(mockRoom),
+        in: jest.fn().mockReturnValue({ fetchSockets }),
       };
 
       const notificationPayload = {
@@ -143,7 +148,9 @@ describe('WebSocket Event Contracts & Authorization Invariants (#2228)', () => {
 
       await gateway.sendNotificationToUser('1001', notificationPayload);
 
-      expect((gateway as any).server.to).toHaveBeenCalledWith('user:1001');
+      // Delivery targets the verified sockets of the user:1001 room (#2529).
+      expect((gateway as any).server.in).toHaveBeenCalledWith('user:1001');
+      expect((gateway as any).server.to).toHaveBeenCalledWith(['sock-1001']);
       expect(mockRoom.emit).toHaveBeenCalledWith('new-notification', notificationPayload);
       expect(mockRoom.emit).toHaveBeenCalledWith(
         'unread-count',
