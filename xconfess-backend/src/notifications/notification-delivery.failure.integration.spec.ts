@@ -84,11 +84,19 @@ describeIntegration(
         new ConfigService({ SMTP_FROM_EMAIL: 'test@example.invalid' }),
         ds.getRepository(NotificationPreference),
       );
+      // The worker re-checks preferences at pickup (#2128/#2556); resolve
+      // the gate lazily because the service is constructed below.
+      const preferenceGate = {
+        shouldDispatch: (
+          ...args: Parameters<NotificationService['shouldDispatch']>
+        ) => service.shouldDispatch(...args),
+      } as unknown as NotificationService;
       const processor = new NotificationProcessor(
         email,
         dlq,
         queue,
         logger as any,
+        preferenceGate,
       );
       worker = new Worker(
         name,

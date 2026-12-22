@@ -109,8 +109,16 @@ export class WsJwtGuard implements CanActivate {
             role: user.role,
             is_active: user.is_active,
           };
+        } else {
+          // The account no longer exists: drop any identity cached on the
+          // socket at connect time so role checks cannot reuse it (#2528).
+          delete client.data.user;
         }
       } catch (err) {
+        // Fail closed for role checks: a role cached at connect time may be
+        // stale (e.g. the admin was demoted since), so never reuse it when
+        // the current role cannot be confirmed (#2528).
+        delete client.data.user;
         // non-fatal: log and continue with minimal payload
         this.logger.warn({
           event: 'WS_AUTH_USER_FETCH_ERROR',

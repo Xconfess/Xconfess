@@ -28,6 +28,7 @@ import { AuditActionType } from '../audit-log/audit-log.entity';
 import { CacheService } from '../cache/cache.service';
 import { ConfessionCacheKeys } from '../cache/cache-namespace';
 import { ModerationWebhookEventStore } from './moderation-webhook-event.store';
+import { assertValidTransition } from './moderation-state-machine';
 
 interface WebhookPayload {
   eventId: string;
@@ -45,19 +46,6 @@ interface WebhookPayload {
  */
 const EVENT_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
 
-/** Unix seconds, digits only (rejects "1e9", " 12", "12.5", ...). */
-const UNIX_SECONDS_PATTERN = /^\d{1,12}$/;
-
-/** Bounds for WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS. */
-const MIN_TOLERANCE_SECONDS = 30;
-const MAX_TOLERANCE_SECONDS = 900;
-const DEFAULT_TOLERANCE_SECONDS = 300;
-
-/** Signatures dated in the future are only accepted within this clock skew. */
-const DEFAULT_MAX_CLOCK_SKEW_SECONDS = 60;
-
-/** Processed event IDs are kept at least this long (and >= 2x tolerance). */
-const DEFAULT_EVENT_RETENTION_HOURS = 72;
 const PRUNE_INTERVAL_MS = 10 * 60 * 1000;
 
 function clampNumber(
@@ -71,6 +59,25 @@ function clampNumber(
     return fallback;
   }
   return Math.min(max, Math.max(min, value));
+}
+
+/**
+ * Whether a provider result may move a confession from `from` to `to`.
+ * Re-sending the current status (a re-score) is allowed; any other change
+ * must be a transition the moderation state machine permits without the
+ * privileged reopen override, which the provider never has.
+ */
+function isAllowedWebhookTransition(
+  from: ModerationStatus,
+  to: ModerationStatus,
+): boolean {
+  if (from === to) return true;
+  try {
+    assertValidTransition(from, to);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** SHA-256 HMACs are rendered as 64 lowercase/uppercase hex characters. */
@@ -149,34 +156,14 @@ export class ModerationWebhookController {
     @Optional() private readonly cacheService?: CacheService,
   ) {
     this.webhookSecret = this.configService.get<string>('WEBHOOK_SECRET', '');
-    // Bounded so a misconfiguration cannot open an unbounded replay window.
-    this.timestampToleranceSeconds = clampNumber(
-      this.configService.get('WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS'),
-      DEFAULT_TOLERANCE_SECONDS,
-      MIN_TOLERANCE_SECONDS,
-      MAX_TOLERANCE_SECONDS,
+    // Issue #2557: the timestamp/replay policy is bounded and documented in
+    // moderation-webhook-replay-policy.ts.
+    const policy = resolveWebhookReplayPolicy((key) =>
+      this.configService.get(key),
     );
-    this.maxClockSkewSeconds = Math.min(
-      this.timestampToleranceSeconds,
-      clampNumber(
-        this.configService.get('WEBHOOK_MAX_CLOCK_SKEW_SECONDS'),
-        DEFAULT_MAX_CLOCK_SKEW_SECONDS,
-        0,
-        MAX_TOLERANCE_SECONDS,
-      ),
-    );
-    // Event IDs must outlive the window in which a signature is still fresh,
-    // otherwise a captured delivery could be replayed after its row expired.
-    const retentionHours = clampNumber(
-      this.configService.get('WEBHOOK_EVENT_RETENTION_HOURS'),
-      DEFAULT_EVENT_RETENTION_HOURS,
-      1,
-      24 * 90,
-    );
-    this.eventRetentionMs = Math.max(
-      retentionHours * 3600 * 1000,
-      this.timestampToleranceSeconds * 2 * 1000,
-    );
+    this.timestampToleranceSeconds = policy.toleranceSeconds;
+    this.maxClockSkewSeconds = policy.maxClockSkewSeconds;
+    this.eventRetentionMs = policy.eventRetentionMs;
   }
 
   @Post('results')
@@ -239,37 +226,19 @@ export class ModerationWebhookController {
 
     const ageSeconds = (nowMs - sigTimestamp * 1000) / 1000;
     if (ageSeconds > this.timestampToleranceSeconds) {
-      // Audit stale webhook attempt
+      // The signature has not been verified yet, so nothing from this request
+      // may touch moderation state: the audit entry is the only record. (It
+      // previously overwrote the confession's moderation log with the
+      // unverified status/score and stored the raw payload as its content.)
       this.auditReject(
         correlationId,
         payload,
         'stale_timestamp',
-        `Webhook timestamp too old (${Math.round(ageSeconds)}s)`,
+        `Webhook timestamp too old (${Math.abs(verdict.offsetSeconds ?? 0)}s)`,
       );
-
-      try {
-        await this.moderationRepoService.syncWebhookResult({
-          confessionId: payload.confessionId ?? '',
-          content: serializedPayload,
-          result: {
-            score: payload.moderationScore ?? 0,
-            flags: (payload.moderationFlags ?? []) as ModerationCategory[],
-            status: payload.moderationStatus ?? ModerationStatus.PENDING,
-            details: payload.details ?? {},
-            requiresReview: false,
-          },
-          deliveryHash: this.buildDeliveryHash(serializedPayload),
-          deliveryTimestamp: payload.timestamp,
-          signatureValid: false,
-          payloadMalformed: false,
-          deliveryStale: true,
-        });
-      } catch (e) {
-        this.logger.error('Failed to audit stale webhook', e as any);
-      }
-
       throw new UnauthorizedException('Stale webhook delivery');
     }
+    const sigTimestamp = verdict.signedAtSeconds;
 
     // ─── 4. Verify timestamped HMAC signature ──────────────────────────
     // The HMAC is computed over "<timestamp>.<payload>" binding timestamp to body
@@ -353,8 +322,12 @@ export class ModerationWebhookController {
     const result = await this.confessionRepo.manager.transaction(
       async (manager) => {
         const confessionRepo = manager.getRepository(AnonymousConfession);
+        // Row lock: serialises events for the same confession so the
+        // ordering check in claim() and the transition check below see the
+        // state left by the previous event, not a concurrent one.
         const confession = await confessionRepo.findOne({
           where: { id: payload.confessionId },
+          lock: { mode: 'pessimistic_write' },
         });
 
         if (!confession) {
@@ -373,6 +346,29 @@ export class ModerationWebhookController {
         });
         if (claim === 'duplicate') return { status: 'duplicate' as const };
         if (claim === 'conflict') return { status: 'conflict' as const };
+
+        // The event stays recorded (so retries are idempotent) but is not
+        // applied: an older event must not overwrite a newer one, and the
+        // provider must not move a confession along a transition the
+        // moderation state machine forbids (e.g. out of a terminal state).
+        const currentStatus = (confession.moderationStatus ??
+          ModerationStatus.PENDING) as ModerationStatus;
+        if (claim === 'superseded') {
+          return {
+            status: 'ignored' as const,
+            reason: 'superseded_event' as const,
+            confessionId: confession.id,
+            currentStatus,
+          };
+        }
+        if (!isAllowedWebhookTransition(currentStatus, payload.moderationStatus)) {
+          return {
+            status: 'ignored' as const,
+            reason: 'invalid_transition' as const,
+            confessionId: confession.id,
+            currentStatus,
+          };
+        }
 
         const { isIdempotent } =
           await this.moderationRepoService.syncWebhookResult(
@@ -408,6 +404,24 @@ export class ModerationWebhookController {
     if (result.status === 'not_found') {
       this.logger.error(`Confession ${payload.confessionId} not found`);
       return { success: false, error: 'Confession not found' };
+    }
+
+    if (result.status === 'ignored') {
+      this.auditReject(
+        correlationId,
+        payload,
+        result.reason,
+        result.reason === 'superseded_event'
+          ? 'A later-signed event for this confession was already applied'
+          : `Transition ${result.currentStatus} -> ${String(payload.moderationStatus)} is not allowed`,
+      );
+      return {
+        success: true,
+        confessionId: result.confessionId,
+        status: result.currentStatus,
+        isIdempotent: true,
+        ignored: result.reason,
+      };
     }
 
     if (result.status === 'duplicate' || result.status === 'conflict') {

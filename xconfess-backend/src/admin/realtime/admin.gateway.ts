@@ -14,12 +14,17 @@ import { Logger, Optional, UseGuards } from '@nestjs/common';
 import { SessionRevocationService } from '../../auth/session-revocation.service';
 import { isWsSessionRevoked } from '../../auth/ws-session-revocation';
 import { ConfigService } from '@nestjs/config';
+import { OnEvent } from '@nestjs/event-emitter';
 import { UserRole } from '../../user/entities/user.entity';
 import { WsJwtGuard } from '../../auth/guards/ws-jwt.guard';
 import { WsRolesGuard } from '../../auth/guards/ws-roles.guard';
 import { WsRoles } from '../../auth/decorators/ws-roles.decorator';
 import { WebSocketLogger } from '../../websocket/websocket.logger';
 import { JwtPayload } from '../../auth/interfaces/jwt-payload.interface';
+import {
+  USER_ROLE_CHANGED_EVENT,
+  UserRoleChangedEvent,
+} from './user-role-changed.event';
 import { WsSubscriptionLimiter } from '../../websocket/ws-subscription-limiter';
 
 const ADMIN_ROOM = 'admin:events';
@@ -168,6 +173,76 @@ export class AdminGateway implements OnGatewayConnection, OnGatewayDisconnect {
     this.logger.log(
       `Admin disconnected: ${socketData.userId ?? 'unknown'} (${client.id})`,
     );
+  }
+
+  /**
+   * Admin sockets are authorised once, at connection time. When an admin is
+   * demoted while connected, every socket they hold on this namespace must
+   * stop receiving admin broadcasts immediately (#2528): we tell the client
+   * why, remove it from the admin room, and force it to re-authenticate by
+   * disconnecting it. A later reconnect is re-checked against the current
+   * role in {@link handleConnection}.
+   *
+   * Promotions need no socket work here: a non-admin is never left connected
+   * to this namespace, so a promoted user simply connects again and is
+   * admitted on the fresh role check.
+   */
+  @OnEvent(USER_ROLE_CHANGED_EVENT)
+  async handleUserRoleChanged(event: UserRoleChangedEvent): Promise<void> {
+    if (!event || event.newRole === UserRole.ADMIN) {
+      return;
+    }
+
+    try {
+      await this.revokeAdminSocketsForUser(Number(event.userId));
+    } catch (e) {
+      // Never let a listener failure bubble into the role-change request.
+      this.logger.error(
+        `Failed to revoke admin sockets after role change for user ${event.userId}: ${
+          e instanceof Error ? e.message : 'unknown'
+        }`,
+      );
+    }
+  }
+
+  private async revokeAdminSocketsForUser(userId: number): Promise<number> {
+    if (!this.server || !Number.isFinite(userId)) {
+      return 0;
+    }
+
+    const sockets = await this.server.fetchSockets();
+    let revoked = 0;
+
+    for (const socket of sockets) {
+      const socketData = (socket.data ?? {}) as AdminSocketData;
+      if (Number(socketData.userId) !== userId) {
+        continue;
+      }
+
+      socket.emit('subscription:revoked', {
+        channel: ADMIN_ROOM,
+        reason: 'role_changed',
+        timestamp: new Date().toISOString(),
+      });
+      socket.leave(ADMIN_ROOM);
+      socket.disconnect(true);
+      revoked += 1;
+
+      this.wsLogger.logSubscriptionRejected({
+        socketId: socket.id,
+        userId,
+        channel: ADMIN_ROOM,
+        reason: 'Role changed — admin access revoked',
+      });
+    }
+
+    if (revoked > 0) {
+      this.logger.log(
+        `Revoked ${revoked} admin socket(s) for user ${userId} after role change`,
+      );
+    }
+
+    return revoked;
   }
 
   @UseGuards(WsJwtGuard, WsRolesGuard)

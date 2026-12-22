@@ -12,6 +12,7 @@ import type {
  */
 export class FakeModerationWebhookEventStore {
   readonly committed = new Map<string, string>();
+  private readonly committedRecords: WebhookEventRecord[] = [];
   private readonly staged = new WeakMap<object, WebhookEventRecord[]>();
 
   readonly find = jest.fn(async (eventId: string) => {
@@ -30,7 +31,16 @@ export class FakeModerationWebhookEventStore {
       }
       staged.push(record);
       this.staged.set(manager, staged);
-      return 'claimed';
+      // Mirrors the real store: a later-signed event for the same confession
+      // supersedes this one (the row is still recorded).
+      const newer = [...this.committedRecords, ...staged].some(
+        (r) =>
+          record.confessionId !== null &&
+          r.confessionId === record.confessionId &&
+          r.eventId !== record.eventId &&
+          r.signedAt.getTime() > record.signedAt.getTime(),
+      );
+      return newer ? 'superseded' : 'claimed';
     },
   );
 
@@ -44,6 +54,7 @@ export class FakeModerationWebhookEventStore {
       const value = await work(manager);
       for (const record of this.staged.get(manager) ?? []) {
         this.committed.set(record.eventId, record.payloadHash);
+        this.committedRecords.push(record);
       }
       return value;
     } finally {

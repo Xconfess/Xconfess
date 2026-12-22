@@ -18,6 +18,10 @@ import { AuditActionType } from "../../audit-log/audit-log.entity";
 import { Request } from "express";
 import { decryptConfession } from "../../utils/confession-encryption";
 import { EventEmitter2 } from "@nestjs/event-emitter";
+import {
+  USER_ROLE_CHANGED_EVENT,
+  UserRoleChangedEvent,
+} from "../realtime/user-role-changed.event";
 import { UserAnonymousUser } from "../../user/entities/user-anonymous-link.entity";
 import { ConfigService } from "@nestjs/config";
 import { Tip } from "../../tipping/entities/tip.entity";
@@ -653,7 +657,11 @@ export class AdminService {
       throw new ForbiddenException("Self-escalation is not permitted");
     }
 
-    return this.runInModerationTransaction(async (manager) => {
+    // Assigned inside the transaction callback; the cast keeps TS from
+    // narrowing it to `null` at the post-commit check below.
+    let roleChange = null as UserRoleChangedEvent | null;
+
+    const result = await this.runInModerationTransaction(async (manager) => {
       const userRepo = manager.getRepository(User);
       const user = await userRepo.findOne({ where: { id: userId } });
 
@@ -708,8 +716,17 @@ export class AdminService {
         manager,
       );
 
+      roleChange = { userId, previousRole, newRole: role };
       return saved;
     });
+
+    // Emit only after the transaction has committed so realtime listeners
+    // (e.g. AdminGateway) never act on a role change that was rolled back.
+    if (roleChange) {
+      this.eventEmitter.emit(USER_ROLE_CHANGED_EVENT, roleChange);
+    }
+
+    return result;
   }
 
   /**
@@ -1060,18 +1077,35 @@ export class AdminService {
     };
   }
 
+  /**
+   * Admin report queue, newest first, with keyset (cursor) pagination.
+   *
+   * Ordering and cursor semantics (see ADMIN_API_DOCUMENTATION.md):
+   *  - Order is `createdAt DESC, id DESC`. Both keys are immutable, and `id`
+   *    is unique, so the order is total and never changes when a report's
+   *    status changes.
+   *  - The cursor holds the position of the last row returned: its id and its
+   *    exact database timestamp (`ts`, full microsecond precision). The next
+   *    page starts strictly after that position, so a report is never returned
+   *    twice in one walk, whatever happens to other rows in between.
+   *  - With a `status` filter, a report resolved or dismissed before its page
+   *    is read leaves the queue and is not returned. Reports that keep matching
+   *    the filter for the whole walk are returned exactly once.
+   *  - Reports created after the walk started sort before the cursor and show
+   *    up on the next walk from the first page.
+   *  - A malformed cursor is rejected with 400 rather than restarting at the
+   *    first page (which would return duplicates).
+   */
   async getReportsCursor(
     status?: ReportStatus,
     type?: ReportType,
     startDate?: Date,
     endDate?: Date,
-    limit = 20,
+    limit: number = PAGINATION.DEFAULT_LIMIT,
     cursor?: string,
   ): Promise<CursorPaginatedResponseDto<Report>> {
-    const parsedCursor = decodeCursor<{ id: string; createdAt: string }>(
-      cursor,
-    );
-    const take = Math.min(limit + 1, PAGINATION.MAX_LIMIT);
+    const position = parseReportQueueCursor(cursor);
+    const pageSize = normalizeReportQueueLimit(limit);
 
     const query = this.reportRepository
       .createQueryBuilder("report")
@@ -1080,14 +1114,23 @@ export class AdminService {
       .leftJoinAndSelect("report.resolver", "resolver")
       .orderBy("report.createdAt", "DESC")
       .addOrderBy("report.id", "DESC")
-      .take(take);
+      // One extra row tells us whether another page exists.
+      .take(pageSize + 1);
 
-    if (parsedCursor) {
+    if (position?.ts) {
+      // Exact position: the timestamp text the database itself produced, so no
+      // precision is lost and rows sharing the cursor's millisecond are kept.
+      query.andWhere("(report.createdAt, report.id) < (:cursorTs, :cursorId)", {
+        cursorTs: position.ts,
+        cursorId: position.id,
+      });
+    } else if (position) {
+      // Cursors issued before `ts` existed carry a millisecond ISO timestamp.
       query.andWhere(
         "(report.createdAt < :cursorDate OR (report.createdAt = :cursorDate AND report.id < :cursorId))",
         {
-          cursorDate: new Date(parsedCursor.createdAt),
-          cursorId: parsedCursor.id,
+          cursorDate: new Date(position.createdAt as string),
+          cursorId: position.id,
         },
       );
     }
@@ -1106,7 +1149,7 @@ export class AdminService {
     }
 
     const reports = await query.getMany();
-    const hasMore = reports.length > limit;
+    const hasMore = reports.length > pageSize;
     if (hasMore) reports.pop();
 
     const mapped = reports.map((r) => {
@@ -1118,15 +1161,23 @@ export class AdminService {
       return r;
     });
 
-    const nextCursor =
-      hasMore && reports.length > 0
-        ? encodeCursor({
-            id: reports[reports.length - 1].id,
-            createdAt: reports[reports.length - 1].createdAt.toISOString(),
-          })
-        : null;
+    let nextCursor: string | null = null;
+    if (hasMore && reports.length > 0) {
+      const last = reports[reports.length - 1];
+      // JS Dates stop at milliseconds; read the stored value as text instead.
+      const exact = await this.reportRepository
+        .createQueryBuilder("report")
+        .select("CAST(report.createdAt AS text)", "ts")
+        .where("report.id = :id", { id: last.id })
+        .getRawOne<{ ts: string }>();
+      nextCursor = encodeCursor({
+        id: last.id,
+        createdAt: last.createdAt.toISOString(),
+        ...(exact?.ts ? { ts: exact.ts } : {}),
+      });
+    }
 
-    return new CursorPaginatedResponseDto(mapped, nextCursor, hasMore, limit);
+    return new CursorPaginatedResponseDto(mapped, nextCursor, hasMore, pageSize);
   }
 
   async searchUsersCursor(

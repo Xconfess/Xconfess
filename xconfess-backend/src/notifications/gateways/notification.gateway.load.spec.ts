@@ -45,6 +45,7 @@ describe('NotificationGateway load test', () => {
           useValue: {
             getUserNotifications: jest.fn().mockResolvedValue({ unreadCount: 5 }),
             shouldDeliverRealtime: jest.fn().mockResolvedValue(true),
+            isRecipientAuthorized: jest.fn().mockResolvedValue(true),
           },
         },
       ],
