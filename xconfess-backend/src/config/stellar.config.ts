@@ -1,6 +1,7 @@
 // src/config/stellar.config.ts
 // Loads Stellar config from environment for NestJS ConfigModule
 import { registerAs } from '@nestjs/config';
+import { loadStellarCallPolicy } from '../stellar/stellar-call-policy';
 
 export default registerAs('stellar', () => ({
   network: process.env.STELLAR_NETWORK || 'testnet',
@@ -24,4 +25,7 @@ export default registerAs('stellar', () => ({
   rpcMaxRetries: Number(process.env.STELLAR_RPC_MAX_RETRIES) || 3,
   rpcRetryBaseDelayMs: Number(process.env.STELLAR_RPC_RETRY_BASE_DELAY_MS) || 1000,
   rpcRetryMaxDelayMs: Number(process.env.STELLAR_RPC_RETRY_MAX_DELAY_MS) || 10000,
+
+  // Bounded timeout/retry policy for Horizon and Soroban RPC calls.
+  callPolicy: loadStellarCallPolicy((key) => process.env[key]),
 }));

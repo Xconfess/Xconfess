@@ -22,6 +22,10 @@ import {
   rateLimitErrorFromResponse,
   StellarRpcUnavailableException,
 } from './utils/rpc-rate-limit';
+import {
+  DEFAULT_STELLAR_CALL_POLICY,
+  withStellarTimeout,
+} from './stellar-call-policy';
 
 export interface AnchorData {
   stellarTxHash: string;
@@ -67,7 +71,15 @@ export class StellarService {
     for (let attempt = 0; attempt <= rpcConfig.rpcMaxRetries; attempt++) {
       try {
         const server = this.stellarConfig.getServer();
-        const account = await server.loadAccount(publicKey);
+        const timeoutMs =
+          this.stellarConfig.getCallPolicy?.().timeoutMs ??
+          DEFAULT_STELLAR_CALL_POLICY.timeoutMs;
+        const account = await withStellarTimeout(
+          () => server.loadAccount(publicKey),
+          timeoutMs,
+          undefined,
+          attempt + 1,
+        );
         const native =
           account.balances.find((b) => b.asset_type === 'native')?.balance || '0';
         const assets = account.balances
@@ -112,7 +124,15 @@ export class StellarService {
     for (let attempt = 0; attempt <= rpcConfig.rpcMaxRetries; attempt++) {
       try {
         const server = this.stellarConfig.getServer();
-        const tx = await server.transactions().transaction(txHash).call();
+        const timeoutMs =
+          this.stellarConfig.getCallPolicy?.().timeoutMs ??
+          DEFAULT_STELLAR_CALL_POLICY.timeoutMs;
+        const tx = await withStellarTimeout(
+          () => server.transactions().transaction(txHash).call(),
+          timeoutMs,
+          undefined,
+          attempt + 1,
+        );
         return {
           hash: tx.hash,
           success: tx.successful,

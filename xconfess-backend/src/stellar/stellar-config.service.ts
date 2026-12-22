@@ -10,6 +10,10 @@ import {
   DeploymentMetadata,
   DeploymentMetadataService,
 } from './services/deployment-metadata.service';
+import {
+  StellarCallPolicy,
+  loadStellarCallPolicy,
+} from './stellar-call-policy';
 
 @Injectable()
 export class StellarConfigService implements OnModuleInit {
@@ -22,6 +26,7 @@ export class StellarConfigService implements OnModuleInit {
     rpcMaxRetries: number;
     rpcRetryBaseDelayMs: number;
     rpcRetryMaxDelayMs: number;
+    callPolicy: StellarCallPolicy;
   };
   private server: StellarSDK.Horizon.Server;
 
@@ -80,6 +85,10 @@ export class StellarConfigService implements OnModuleInit {
     const rpcRetryMaxDelayMs = Number(
       this.configService.get('STELLAR_RPC_RETRY_MAX_DELAY_MS') ?? 10000,
     );
+    const callPolicy = loadStellarCallPolicy((key) => {
+      const value = this.configService.get<string | number | undefined>(key);
+      return value === undefined || value === null ? undefined : String(value);
+    });
 
     // Build config
     this.config = {
@@ -103,6 +112,7 @@ export class StellarConfigService implements OnModuleInit {
       rpcMaxRetries,
       rpcRetryBaseDelayMs,
       rpcRetryMaxDelayMs,
+      callPolicy,
     };
 
     // Initialize Horizon server
@@ -115,6 +125,9 @@ export class StellarConfigService implements OnModuleInit {
     );
     this.logger.log(
       `RPC timeout: ${rpcTimeoutMs}ms, RPC retries: ${rpcMaxRetries}, Retry backoff: ${rpcRetryBaseDelayMs}-${rpcRetryMaxDelayMs}ms`,
+    );
+    this.logger.log(
+      `Stellar call policy: timeout ${callPolicy.timeoutMs}ms, attempts ${callPolicy.maxAttempts}, backoff ${callPolicy.baseDelayMs}-${callPolicy.maxDelayMs}ms, network ${callPolicy.network}`,
     );
   }
 
@@ -197,6 +210,13 @@ export class StellarConfigService implements OnModuleInit {
 
   getServer(): StellarSDK.Horizon.Server {
     return this.server;
+  }
+
+  /**
+   * Bounded timeout/retry policy for Horizon and Soroban RPC calls.
+   */
+  getCallPolicy(): StellarCallPolicy {
+    return { ...this.config.callPolicy };
   }
 
   getNetwork(): string {
