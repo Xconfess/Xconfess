@@ -28,10 +28,7 @@ import { AuditActionType } from '../audit-log/audit-log.entity';
 import { CacheService } from '../cache/cache.service';
 import { ConfessionCacheKeys } from '../cache/cache-namespace';
 import { ModerationWebhookEventStore } from './moderation-webhook-event.store';
-import {
-  evaluateWebhookTimestamp,
-  resolveWebhookReplayPolicy,
-} from './moderation-webhook-replay-policy';
+import { assertValidTransition } from './moderation-state-machine';
 
 interface WebhookPayload {
   eventId: string;
@@ -50,6 +47,38 @@ interface WebhookPayload {
 const EVENT_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
 
 const PRUNE_INTERVAL_MS = 10 * 60 * 1000;
+
+function clampNumber(
+  raw: unknown,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
+  const value = Number(raw);
+  if (raw === undefined || raw === null || raw === '' || !Number.isFinite(value)) {
+    return fallback;
+  }
+  return Math.min(max, Math.max(min, value));
+}
+
+/**
+ * Whether a provider result may move a confession from `from` to `to`.
+ * Re-sending the current status (a re-score) is allowed; any other change
+ * must be a transition the moderation state machine permits without the
+ * privileged reopen override, which the provider never has.
+ */
+function isAllowedWebhookTransition(
+  from: ModerationStatus,
+  to: ModerationStatus,
+): boolean {
+  if (from === to) return true;
+  try {
+    assertValidTransition(from, to);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 /** SHA-256 HMACs are rendered as 64 lowercase/uppercase hex characters. */
 const HMAC_SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/i;
@@ -170,32 +199,37 @@ export class ModerationWebhookController {
     }
 
     // ─── 3. Validate timestamp freshness ────────────────────────────────
-    // Issue #2557: a stale or future delivery is rejected *before* the
-    // signature is verified, so nothing from it is persisted: unverified
-    // payloads must never reach the moderation log.
-    const verdict = evaluateWebhookTimestamp(parsed.timestamp, Date.now(), {
-      toleranceSeconds: this.timestampToleranceSeconds,
-      maxClockSkewSeconds: this.maxClockSkewSeconds,
-    });
-    if (!verdict.ok) {
-      if (verdict.reason === 'invalid_timestamp') {
-        this.auditReject(
-          correlationId,
-          payload,
-          'invalid_timestamp',
-          'Invalid timestamp in signature header',
-        );
-        throw new BadRequestException('Malformed payload: invalid timestamp');
-      }
-      if (verdict.reason === 'future_timestamp') {
-        this.auditReject(
-          correlationId,
-          payload,
-          'future_timestamp',
-          `Webhook timestamp is ${verdict.offsetSeconds}s in the future`,
-        );
-        throw new UnauthorizedException('Webhook timestamp is in the future');
-      }
+    const sigTimestamp = UNIX_SECONDS_PATTERN.test(parsed.timestamp)
+      ? Number(parsed.timestamp)
+      : NaN;
+    if (isNaN(sigTimestamp) || sigTimestamp <= 0) {
+      this.auditReject(
+        correlationId,
+        payload,
+        'invalid_timestamp',
+        'Invalid timestamp in signature header',
+      );
+      throw new BadRequestException('Malformed payload: invalid timestamp');
+    }
+
+    const nowMs = Date.now();
+    const skewSeconds = (sigTimestamp * 1000 - nowMs) / 1000;
+    if (skewSeconds > this.maxClockSkewSeconds) {
+      this.auditReject(
+        correlationId,
+        payload,
+        'future_timestamp',
+        `Webhook timestamp is ${Math.round(skewSeconds)}s in the future`,
+      );
+      throw new UnauthorizedException('Webhook timestamp is in the future');
+    }
+
+    const ageSeconds = (nowMs - sigTimestamp * 1000) / 1000;
+    if (ageSeconds > this.timestampToleranceSeconds) {
+      // The signature has not been verified yet, so nothing from this request
+      // may touch moderation state: the audit entry is the only record. (It
+      // previously overwrote the confession's moderation log with the
+      // unverified status/score and stored the raw payload as its content.)
       this.auditReject(
         correlationId,
         payload,
@@ -288,8 +322,12 @@ export class ModerationWebhookController {
     const result = await this.confessionRepo.manager.transaction(
       async (manager) => {
         const confessionRepo = manager.getRepository(AnonymousConfession);
+        // Row lock: serialises events for the same confession so the
+        // ordering check in claim() and the transition check below see the
+        // state left by the previous event, not a concurrent one.
         const confession = await confessionRepo.findOne({
           where: { id: payload.confessionId },
+          lock: { mode: 'pessimistic_write' },
         });
 
         if (!confession) {
@@ -308,6 +346,29 @@ export class ModerationWebhookController {
         });
         if (claim === 'duplicate') return { status: 'duplicate' as const };
         if (claim === 'conflict') return { status: 'conflict' as const };
+
+        // The event stays recorded (so retries are idempotent) but is not
+        // applied: an older event must not overwrite a newer one, and the
+        // provider must not move a confession along a transition the
+        // moderation state machine forbids (e.g. out of a terminal state).
+        const currentStatus = (confession.moderationStatus ??
+          ModerationStatus.PENDING) as ModerationStatus;
+        if (claim === 'superseded') {
+          return {
+            status: 'ignored' as const,
+            reason: 'superseded_event' as const,
+            confessionId: confession.id,
+            currentStatus,
+          };
+        }
+        if (!isAllowedWebhookTransition(currentStatus, payload.moderationStatus)) {
+          return {
+            status: 'ignored' as const,
+            reason: 'invalid_transition' as const,
+            confessionId: confession.id,
+            currentStatus,
+          };
+        }
 
         const { isIdempotent } =
           await this.moderationRepoService.syncWebhookResult(
@@ -343,6 +404,24 @@ export class ModerationWebhookController {
     if (result.status === 'not_found') {
       this.logger.error(`Confession ${payload.confessionId} not found`);
       return { success: false, error: 'Confession not found' };
+    }
+
+    if (result.status === 'ignored') {
+      this.auditReject(
+        correlationId,
+        payload,
+        result.reason,
+        result.reason === 'superseded_event'
+          ? 'A later-signed event for this confession was already applied'
+          : `Transition ${result.currentStatus} -> ${String(payload.moderationStatus)} is not allowed`,
+      );
+      return {
+        success: true,
+        confessionId: result.confessionId,
+        status: result.currentStatus,
+        isIdempotent: true,
+        ignored: result.reason,
+      };
     }
 
     if (result.status === 'duplicate' || result.status === 'conflict') {

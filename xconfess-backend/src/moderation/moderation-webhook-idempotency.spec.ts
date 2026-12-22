@@ -268,9 +268,8 @@ describe('ModerationWebhookController - Idempotency and Signature Safety', () =>
           metadata: expect.objectContaining({ reason: 'stale_timestamp' }),
         }),
       );
-      // Issue #2557: a stale delivery is rejected before its signature is
-      // verified, so its unverified payload must never be written to the
-      // moderation log (it could otherwise overwrite a confession's status).
+      // The signature is never checked for stale deliveries, so they must not
+      // touch moderation state: the audit entry above is the only record.
       expect(moderationRepoService.syncWebhookResult).not.toHaveBeenCalled();
     });
 
