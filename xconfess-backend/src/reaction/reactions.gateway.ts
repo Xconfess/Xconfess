@@ -21,6 +21,10 @@ import {
   emitWsAuthFailure,
 } from '../auth/ws-auth-telemetry';
 import { WsSubscriptionLimiter } from '../websocket/ws-subscription-limiter';
+import {
+  rejectInvalidWsPayload,
+  validateWsPayload,
+} from '../websocket/ws-payload-schema';
 
 const rateLimitMap = new Map<string, { count: number; resetTime: number }>();
 
@@ -169,26 +173,23 @@ export class ReactionsGateway
   @SubscribeMessage('subscribe:confession')
   handleSubscribeToConfession(
     @ConnectedSocket() client: Socket,
-    @MessageBody() data: { confessionId: string },
+    @MessageBody() data: unknown,
   ) {
     if (!this.checkRateLimit(client)) return;
 
-    const { confessionId } = data;
-
-    if (
-      !confessionId ||
-      typeof confessionId !== 'string' ||
-      !confessionId.trim()
-    ) {
+    const result = validateWsPayload('subscribe:confession', data);
+    if (!result.ok) {
       this.wsLogger.logSubscriptionRejected({
         socketId: client.id,
         userId: client.data?.userId,
-        channel: 'confession:<missing>',
-        reason: 'Confession ID is required and must be a non-empty string',
+        channel: 'confession:<invalid>',
+        reason: `Invalid payload (${result.code})`,
       });
-      client.emit('error', { message: 'Confession ID is required' });
+      rejectInvalidWsPayload(client, this.logger, 'subscribe:confession', result);
       return;
     }
+    // A validated UUID: the room name cannot be steered anywhere else.
+    const { confessionId } = result.value;
 
     const room = `confession:${confessionId}`;
     client.join(room);
@@ -209,26 +210,22 @@ export class ReactionsGateway
   @SubscribeMessage('unsubscribe:confession')
   handleUnsubscribeFromConfession(
     @ConnectedSocket() client: Socket,
-    @MessageBody() data: { confessionId: string },
+    @MessageBody() data: unknown,
   ) {
     if (!this.checkRateLimit(client)) return;
 
-    const { confessionId } = data;
-
-    if (
-      !confessionId ||
-      typeof confessionId !== 'string' ||
-      !confessionId.trim()
-    ) {
+    const result = validateWsPayload('unsubscribe:confession', data);
+    if (!result.ok) {
       this.wsLogger.logSubscriptionRejected({
         socketId: client.id,
         userId: client.data?.userId,
-        channel: 'confession:<missing>',
-        reason: 'Confession ID is required for unsubscription',
+        channel: 'confession:<invalid>',
+        reason: `Invalid payload (${result.code})`,
       });
-      client.emit('error', { message: 'Confession ID is required' });
+      rejectInvalidWsPayload(client, this.logger, 'unsubscribe:confession', result);
       return;
     }
+    const { confessionId } = result.value;
 
     const room = `confession:${confessionId}`;
     client.leave(room);

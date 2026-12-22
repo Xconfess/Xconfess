@@ -176,15 +176,15 @@ describe('WebSocket Event Contracts & Authorization Invariants (#2228)', () => {
       });
 
       gateway.handleSubscribeToConfession(client, {
-        confessionId: 'confession-uuid-999',
+        confessionId: '0b8f6a52-3c1d-4e7a-9f20-1a2b3c4d5e6f',
       });
 
-      expect(client.join).toHaveBeenCalledWith('confession:confession-uuid-999');
+      expect(client.join).toHaveBeenCalledWith('confession:0b8f6a52-3c1d-4e7a-9f20-1a2b3c4d5e6f');
       expect(client.emit).toHaveBeenCalledWith(
         'subscribed',
         expect.objectContaining({
-          confessionId: 'confession-uuid-999',
-          message: expect.stringContaining('confession-uuid-999'),
+          confessionId: '0b8f6a52-3c1d-4e7a-9f20-1a2b3c4d5e6f',
+          message: expect.stringContaining('0b8f6a52-3c1d-4e7a-9f20-1a2b3c4d5e6f'),
         }),
       );
     });
@@ -195,23 +195,27 @@ describe('WebSocket Event Contracts & Authorization Invariants (#2228)', () => {
       gateway.handleSubscribeToConfession(client, { confessionId: '' });
 
       expect(client.join).not.toHaveBeenCalled();
-      expect(client.emit).toHaveBeenCalledWith('error', {
-        message: 'Confession ID is required',
-      });
+      expect(client.emit).toHaveBeenCalledWith(
+        'error',
+        expect.objectContaining({
+          message: 'Confession ID is required',
+          code: 'INVALID_PAYLOAD',
+        }),
+      );
     });
 
     it('leaves confession room on unsubscribe:confession', () => {
       const client = createMockSocket();
 
       gateway.handleUnsubscribeFromConfession(client, {
-        confessionId: 'confession-uuid-999',
+        confessionId: '0b8f6a52-3c1d-4e7a-9f20-1a2b3c4d5e6f',
       });
 
-      expect(client.leave).toHaveBeenCalledWith('confession:confession-uuid-999');
+      expect(client.leave).toHaveBeenCalledWith('confession:0b8f6a52-3c1d-4e7a-9f20-1a2b3c4d5e6f');
       expect(client.emit).toHaveBeenCalledWith(
         'unsubscribed',
         expect.objectContaining({
-          confessionId: 'confession-uuid-999',
+          confessionId: '0b8f6a52-3c1d-4e7a-9f20-1a2b3c4d5e6f',
         }),
       );
     });
@@ -230,11 +234,11 @@ describe('WebSocket Event Contracts & Authorization Invariants (#2228)', () => {
         totalCount: 15,
       };
 
-      gateway.broadcastReactionAdded('confession-uuid-999', reactionPayload);
+      gateway.broadcastReactionAdded('0b8f6a52-3c1d-4e7a-9f20-1a2b3c4d5e6f', reactionPayload);
 
-      expect((gateway as any).server.to).toHaveBeenCalledWith('confession:confession-uuid-999');
+      expect((gateway as any).server.to).toHaveBeenCalledWith('confession:0b8f6a52-3c1d-4e7a-9f20-1a2b3c4d5e6f');
       expect(mockRoom.emit).toHaveBeenCalledWith('reaction:added', {
-        confessionId: 'confession-uuid-999',
+        confessionId: '0b8f6a52-3c1d-4e7a-9f20-1a2b3c4d5e6f',
         ...reactionPayload,
       });
     });

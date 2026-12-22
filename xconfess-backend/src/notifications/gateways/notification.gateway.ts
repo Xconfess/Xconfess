@@ -29,6 +29,10 @@ import {
 } from '../services/notification-fanout-queue';
 import { WsSubscriptionLimiter } from '../../websocket/ws-subscription-limiter';
 import { WsBackpressurePolicy } from '../../websocket/ws-backpressure-policy';
+import {
+  rejectInvalidWsPayload,
+  validateWsPayload,
+} from '../../websocket/ws-payload-schema';
 
 /** Channel prefix for per-user private rooms */
 const USER_ROOM_PREFIX = 'user:';
@@ -230,15 +234,25 @@ export class NotificationGateway
   @SubscribeMessage('subscribe:user-notifications')
   handleSubscribeUserNotifications(
     @ConnectedSocket() client: Socket,
-    @MessageBody() data: { userId?: string },
+    @MessageBody() data: unknown,
   ) {
     const limit = this.subscriptionLimiter.allow(client.id);
     if (!limit.allowed) {
       client.emit('subscription:rejected', limit.payload);
       return;
     }
+    const result = validateWsPayload('subscribe:user-notifications', data);
+    if (!result.ok) {
+      rejectInvalidWsPayload(
+        client,
+        this.logger,
+        'subscribe:user-notifications',
+        result,
+      );
+      return;
+    }
     const authenticatedUserId = String(client.data.userId);
-    const requestedUserId = data?.userId ? String(data.userId) : null;
+    const requestedUserId = result.value.userId ?? null;
 
     // If the client specifies a userId, it must match their own
     if (requestedUserId && requestedUserId !== authenticatedUserId) {
@@ -278,9 +292,18 @@ export class NotificationGateway
   @SubscribeMessage('join-notifications')
   handleLegacyJoinNotifications(
     @ConnectedSocket() client: Socket,
-    @MessageBody() requestedUserId?: string,
+    @MessageBody() requestedUserId?: unknown,
   ) {
-    this.handleSubscribeUserNotifications(client, { userId: requestedUserId });
+    // Legacy clients send the bare user id rather than an object.
+    const result = validateWsPayload('join-notifications', requestedUserId);
+    if (!result.ok) {
+      rejectInvalidWsPayload(client, this.logger, 'join-notifications', result);
+      return;
+    }
+    this.handleSubscribeUserNotifications(
+      client,
+      result.value.value ? { userId: result.value.value } : {},
+    );
   }
 
   private async emitUnreadSync(client: Socket, userId: string) {
@@ -315,10 +338,23 @@ export class NotificationGateway
    * The client leaves their private room but the WS connection stays open.
    */
   @SubscribeMessage('unsubscribe:user-notifications')
-  async handleUnsubscribeUserNotifications(@ConnectedSocket() client: Socket) {
+  async handleUnsubscribeUserNotifications(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() data?: unknown,
+  ) {
     const limit = this.subscriptionLimiter.allow(client.id);
     if (!limit.allowed) {
       client.emit('subscription:rejected', limit.payload);
+      return;
+    }
+    const result = validateWsPayload('unsubscribe:user-notifications', data);
+    if (!result.ok) {
+      rejectInvalidWsPayload(
+        client,
+        this.logger,
+        'unsubscribe:user-notifications',
+        result,
+      );
       return;
     }
     const userId = String(client.data.userId);
@@ -335,15 +371,19 @@ export class NotificationGateway
   // ─── Existing message handlers ────────────────────────────────────────────
 
   @SubscribeMessage('mark-read')
-  async handleMarkRead(client: Socket, payload: { notificationId: string }) {
+  async handleMarkRead(client: Socket, payload: unknown) {
+    const result = validateWsPayload('mark-read', payload);
+    if (!result.ok) {
+      rejectInvalidWsPayload(client, this.logger, 'mark-read', result);
+      return;
+    }
+    const { notificationId } = result.value;
     const userId = client.data.userId;
 
     try {
-      await this.notificationService.markAsRead(payload.notificationId, userId);
+      await this.notificationService.markAsRead(notificationId, userId);
 
-      client.emit('notification-read', {
-        notificationId: payload.notificationId,
-      });
+      client.emit('notification-read', { notificationId });
     } catch (error) {
       this.logger.error(`Error marking notification as read:`, error);
       client.emit('error', { message: 'Failed to mark notification as read' });
@@ -351,7 +391,12 @@ export class NotificationGateway
   }
 
   @SubscribeMessage('mark-all-read')
-  async handleMarkAllRead(client: Socket) {
+  async handleMarkAllRead(client: Socket, payload?: unknown) {
+    const result = validateWsPayload('mark-all-read', payload);
+    if (!result.ok) {
+      rejectInvalidWsPayload(client, this.logger, 'mark-all-read', result);
+      return;
+    }
     const userId = client.data.userId;
 
     try {
@@ -367,7 +412,12 @@ export class NotificationGateway
   }
 
   @SubscribeMessage('get-unread-count')
-  async handleGetUnreadCount(client: Socket) {
+  async handleGetUnreadCount(client: Socket, payload?: unknown) {
+    const result = validateWsPayload('get-unread-count', payload);
+    if (!result.ok) {
+      rejectInvalidWsPayload(client, this.logger, 'get-unread-count', result);
+      return;
+    }
     const userId = client.data.userId;
 
     try {
