@@ -139,6 +139,14 @@ export const envValidationSchema = Joi.object({
   STELLAR_SOROBAN_RPC_URL: Joi.string()
     .uri()
     .default('https://soroban-rpc-testnet.stellar.org'),
+  // Bounded timeout and retry policy for Horizon/Soroban network calls.
+  STELLAR_CALL_TIMEOUT_MS: Joi.number().integer().min(100).max(120000).default(10000),
+  STELLAR_CALL_MAX_ATTEMPTS: Joi.number().integer().min(1).max(5).default(3),
+  STELLAR_CALL_RETRY_BASE_DELAY_MS: Joi.number().integer().min(0).max(60000).default(250),
+  STELLAR_CALL_RETRY_MAX_DELAY_MS: Joi.number().integer().min(0).max(60000).default(2000),
+  STELLAR_CALL_SUBMIT_RETRY_ENABLED: Joi.string()
+    .valid('true', 'false')
+    .default('false'),
   DEPLOYMENT_METADATA_PATH: Joi.string().optional(),
   CONFESSION_ANCHOR_CONTRACT_ID: Joi.string().when(
     'STELLAR_FEATURES_ENABLED',
