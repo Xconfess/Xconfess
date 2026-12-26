@@ -259,8 +259,10 @@ export function internalProxyErrorResponse(
 ): Response {
   // Only deliberately shaped errors (carrying a numeric status) are safe to
   // echo; raw runtime errors may quote upstream bodies or internals.
+  // Annotated so the type guard does not narrow `cause` to `never` below.
+  const isRaw: boolean = isRawRuntimeError(cause);
   const message =
-    cause instanceof Error && !isRawRuntimeError(cause)
+    cause instanceof Error && !isRaw
       ? cause.message
       : "Internal server error";
   const status =

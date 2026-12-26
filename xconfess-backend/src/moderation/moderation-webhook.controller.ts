@@ -28,6 +28,10 @@ import { AuditActionType } from '../audit-log/audit-log.entity';
 import { CacheService } from '../cache/cache.service';
 import { ConfessionCacheKeys } from '../cache/cache-namespace';
 import { ModerationWebhookEventStore } from './moderation-webhook-event.store';
+import {
+  evaluateWebhookTimestamp,
+  resolveWebhookReplayPolicy,
+} from './moderation-webhook-replay-policy';
 import { assertValidTransition } from './moderation-state-machine';
 
 interface WebhookPayload {
@@ -47,19 +51,6 @@ interface WebhookPayload {
 const EVENT_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
 
 const PRUNE_INTERVAL_MS = 10 * 60 * 1000;
-
-function clampNumber(
-  raw: unknown,
-  fallback: number,
-  min: number,
-  max: number,
-): number {
-  const value = Number(raw);
-  if (raw === undefined || raw === null || raw === '' || !Number.isFinite(value)) {
-    return fallback;
-  }
-  return Math.min(max, Math.max(min, value));
-}
 
 /**
  * Whether a provider result may move a confession from `from` to `to`.
@@ -199,37 +190,32 @@ export class ModerationWebhookController {
     }
 
     // ─── 3. Validate timestamp freshness ────────────────────────────────
-    const sigTimestamp = UNIX_SECONDS_PATTERN.test(parsed.timestamp)
-      ? Number(parsed.timestamp)
-      : NaN;
-    if (isNaN(sigTimestamp) || sigTimestamp <= 0) {
-      this.auditReject(
-        correlationId,
-        payload,
-        'invalid_timestamp',
-        'Invalid timestamp in signature header',
-      );
-      throw new BadRequestException('Malformed payload: invalid timestamp');
-    }
-
-    const nowMs = Date.now();
-    const skewSeconds = (sigTimestamp * 1000 - nowMs) / 1000;
-    if (skewSeconds > this.maxClockSkewSeconds) {
-      this.auditReject(
-        correlationId,
-        payload,
-        'future_timestamp',
-        `Webhook timestamp is ${Math.round(skewSeconds)}s in the future`,
-      );
-      throw new UnauthorizedException('Webhook timestamp is in the future');
-    }
-
-    const ageSeconds = (nowMs - sigTimestamp * 1000) / 1000;
-    if (ageSeconds > this.timestampToleranceSeconds) {
-      // The signature has not been verified yet, so nothing from this request
-      // may touch moderation state: the audit entry is the only record. (It
-      // previously overwrote the confession's moderation log with the
-      // unverified status/score and stored the raw payload as its content.)
+    // Issue #2557: a stale or future delivery is rejected *before* the
+    // signature is verified, so nothing from it is persisted: unverified
+    // payloads must never reach the moderation log.
+    const verdict = evaluateWebhookTimestamp(parsed.timestamp, Date.now(), {
+      toleranceSeconds: this.timestampToleranceSeconds,
+      maxClockSkewSeconds: this.maxClockSkewSeconds,
+    });
+    if (!verdict.ok) {
+      if (verdict.reason === 'invalid_timestamp') {
+        this.auditReject(
+          correlationId,
+          payload,
+          'invalid_timestamp',
+          'Invalid timestamp in signature header',
+        );
+        throw new BadRequestException('Malformed payload: invalid timestamp');
+      }
+      if (verdict.reason === 'future_timestamp') {
+        this.auditReject(
+          correlationId,
+          payload,
+          'future_timestamp',
+          `Webhook timestamp is ${verdict.offsetSeconds}s in the future`,
+        );
+        throw new UnauthorizedException('Webhook timestamp is in the future');
+      }
       this.auditReject(
         correlationId,
         payload,

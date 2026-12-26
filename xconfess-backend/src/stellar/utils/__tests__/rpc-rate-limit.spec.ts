@@ -323,20 +323,24 @@ describe('Stellar RPC rate-limit handling (#2279)', () => {
 
     it('submitTransaction: checks an ambiguous submission before retrying', async () => {
       const submitTransaction = jest.fn().mockRejectedValue(new Error('timeout'));
-      const getTransaction = jest.fn().mockResolvedValue({ hash: 'accepted-hash' });
+      const call = jest.fn().mockResolvedValue({ hash: 'accepted-hash' });
+      const lookup = jest.fn().mockReturnValue({ call });
       const transaction = {
         hash: () => Buffer.from('accepted-hash'),
       };
       const builder = new TransactionBuilderService({
         getConfig: () => ({ ...rpcConfig, rpcMaxRetries: 1 }),
-        getServer: () => ({ submitTransaction, getTransaction }),
+        getServer: () => ({
+          submitTransaction,
+          transactions: () => ({ transaction: lookup }),
+        }),
       } as any);
 
       const result = builder.submitTransaction(transaction);
       await jest.advanceTimersByTimeAsync(10_000);
 
       await expect(result).resolves.toEqual({ hash: 'accepted-hash' });
-      expect(getTransaction).toHaveBeenCalledWith('61636365707465642d68617368');
+      expect(lookup).toHaveBeenCalledWith('61636365707465642d68617368');
       expect(submitTransaction).toHaveBeenCalledTimes(1);
     });
 

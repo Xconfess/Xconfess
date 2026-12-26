@@ -109,8 +109,11 @@ function userMessageForSearchFailure(status: number | null): string {
 async function fetchSearchWithRetry(
   url: string,
   signal: AbortSignal,
+  logContext: { queryLength: number; hasFilters: boolean },
   onRetrying: (retrying: boolean) => void
 ): Promise<Record<string, unknown>> {
+  const { queryLength, hasFilters } = logContext;
+
   for (let attempt = 0; attempt < SEARCH_MAX_RETRIES; attempt++) {
     if (signal.aborted) {
       throw new DOMException("Aborted", "AbortError");
@@ -126,10 +129,6 @@ async function fetchSearchWithRetry(
     }
 
     let res: Response;
-    const queryLength = debouncedQuery.length;
-    const hasFilters = Object.values(filters).some(
-      (v) => v && v !== "newest"
-    );
 
     try {
       res = await fetch(url, { signal });
@@ -281,6 +280,12 @@ export function useSearch({
         const data = await fetchSearchWithRetry(
           `/api/confessions/search?${params}`,
           signal,
+          {
+            queryLength: debouncedQuery.length,
+            hasFilters: Object.values(filters).some(
+              (v) => v && v !== "newest"
+            ),
+          },
           (retrying) => {
             if (!cancelled) setIsRetrying(retrying);
           }

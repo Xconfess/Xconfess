@@ -24,7 +24,7 @@ import {
   AdminTwoFactorRecoveryController,
   TwoFactorRecoveryController,
 } from './two-factor-recovery.controller';
-import { createJwtSecretProvider } from './jwt-secret-rotation';
+import { createJwtModuleSecretProvider } from './jwt-secret-rotation';
 import { RateLimitGuard } from './guard/rate-limit.guard';
 
 @Module({
@@ -40,7 +40,7 @@ import { RateLimitGuard } from './guard/rate-limit.guard';
       inject: [ConfigService],
       useFactory: (configService: ConfigService) => ({
         secret: configService.get('JWT_SECRET'),
-        secretOrKeyProvider: createJwtSecretProvider(configService),
+        secretOrKeyProvider: createJwtModuleSecretProvider(configService),
         signOptions: { expiresIn: '1d' },
       }),
     }),
