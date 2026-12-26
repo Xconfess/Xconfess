@@ -2,7 +2,7 @@ import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import * as jwt from 'jsonwebtoken';
 import {
-  createJwtSecretProvider,
+  createJwtModuleSecretProvider,
   DEFAULT_JWT_ROTATION_OVERLAP_SECONDS,
 } from './jwt-secret-rotation';
 
@@ -17,7 +17,7 @@ describe('JWT secret rotation (integration)', () => {
   function service(values: Record<string, unknown>): JwtService {
     return new JwtService({
       secret: CURRENT,
-      secretOrKeyProvider: createJwtSecretProvider(config(values)),
+      secretOrKeyProvider: createJwtModuleSecretProvider(config(values)),
       signOptions: { expiresIn: '1d' },
     });
   }

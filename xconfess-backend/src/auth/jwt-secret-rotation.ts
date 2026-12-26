@@ -1,4 +1,5 @@
 import { ConfigService } from '@nestjs/config';
+import { JwtModuleOptions, JwtSecretRequestType } from '@nestjs/jwt';
 import * as jwt from 'jsonwebtoken';
 
 export const JWT_PREVIOUS_SECRET_KEY = 'JWT_PREVIOUS_SECRET';
@@ -35,44 +36,81 @@ function isSignedWith(token: string, secret: string): boolean {
   }
 }
 
-export function createJwtSecretProvider(configService: ConfigService) {
+/**
+ * Builds the key selection shared by both providers below: the current secret,
+ * or the previous one while its rotation overlap is still open. Throws when no
+ * configured key signed the token.
+ */
+function createVerificationSecretResolver(
+  configService: ConfigService,
+): (rawToken: string) => string {
   const currentSecret = configService.get<string>('JWT_SECRET');
   const previousSecret = configService.get<string>(JWT_PREVIOUS_SECRET_KEY);
   const overlapSeconds = readOverlapSeconds(configService);
+
+  return (rawToken) => {
+    if (!currentSecret) {
+      throw new Error('JWT_SECRET is not configured');
+    }
+
+    if (isSignedWith(rawToken, currentSecret)) {
+      return currentSecret;
+    }
+
+    if (previousSecret && isSignedWith(rawToken, previousSecret)) {
+      const decoded = jwt.decode(rawToken) as jwt.JwtPayload | null;
+      const issuedAt = typeof decoded?.iat === 'number' ? decoded.iat : 0;
+      const ageSeconds = Math.max(0, Date.now() / 1000 - issuedAt);
+      if (ageSeconds <= overlapSeconds) {
+        return previousSecret;
+      }
+      throw new Error('JWT signing key has retired');
+    }
+
+    throw new Error('JWT token was not signed by a configured key');
+  };
+}
+
+/** Callback-style provider for passport-jwt's `secretOrKeyProvider`. */
+export function createJwtSecretProvider(configService: ConfigService) {
+  const resolveSecret = createVerificationSecretResolver(configService);
 
   return (
     _request: unknown,
     rawToken: string,
     done: SecretProviderDone,
   ): void => {
+    let secret: string;
     try {
-      if (!currentSecret) {
-        done(new Error('JWT_SECRET is not configured'));
-        return;
-      }
-
-      if (isSignedWith(rawToken, currentSecret)) {
-        done(null, currentSecret);
-        return;
-      }
-
-      if (previousSecret && isSignedWith(rawToken, previousSecret)) {
-        const decoded = jwt.decode(rawToken) as jwt.JwtPayload | null;
-        const issuedAt = typeof decoded?.iat === 'number' ? decoded.iat : 0;
-        const ageSeconds = Math.max(0, Date.now() / 1000 - issuedAt);
-        if (ageSeconds <= overlapSeconds) {
-          done(null, previousSecret);
-          return;
-        }
-        done(new Error('JWT signing key has retired'));
-        return;
-      }
-
-      done(new Error('JWT token was not signed by a configured key'));
+      secret = resolveSecret(rawToken);
     } catch (error) {
       done(
         error instanceof Error ? error : new Error('JWT secret resolution failed'),
       );
+      return;
     }
+    done(null, secret);
+  };
+}
+
+/**
+ * Return-style provider for `JwtModule` / `JwtService`, which never pass a
+ * callback. Tokens are always signed with the current secret; verification
+ * also accepts the previous one during the rotation overlap.
+ */
+export function createJwtModuleSecretProvider(
+  configService: ConfigService,
+): NonNullable<JwtModuleOptions['secretOrKeyProvider']> {
+  const resolveSecret = createVerificationSecretResolver(configService);
+
+  return (requestType, tokenOrPayload) => {
+    if (requestType === JwtSecretRequestType.SIGN) {
+      const currentSecret = configService.get<string>('JWT_SECRET');
+      if (!currentSecret) {
+        throw new Error('JWT_SECRET is not configured');
+      }
+      return currentSecret;
+    }
+    return resolveSecret(tokenOrPayload.toString());
   };
 }

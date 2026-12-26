@@ -54,6 +54,64 @@ export interface BulkResolveResult {
   outcomes: BulkResolveOutcome[];
 }
 
+/** Keyset position of a report in the admin queue (see getReportsCursor). */
+export interface ReportQueueCursor {
+  id: string;
+  /** Millisecond ISO timestamp; the only position field in older cursors. */
+  createdAt?: string;
+  /** Exact `created_at` as text from PostgreSQL (microsecond precision). */
+  ts?: string;
+}
+
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// `timestamp` or `timestamptz` text output, e.g. 2026-01-02 03:04:05.123456+00
+const PG_TIMESTAMP_TEXT =
+  /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(\.\d{1,6})?([+-]\d{2}(:?\d{2}){0,2})?$/;
+
+export const INVALID_REPORT_CURSOR_MESSAGE =
+  "cursor must be a valid opaque pagination token.";
+
+/**
+ * Decode an admin report queue cursor. Absent → undefined (first page).
+ * Anything else that is not a well-formed position throws 400: silently
+ * restarting from the first page would hand the moderator duplicates.
+ * The message never echoes the cursor back.
+ */
+export function parseReportQueueCursor(
+  cursor?: string,
+): ReportQueueCursor | undefined {
+  if (cursor === undefined || cursor === null || cursor === "") return undefined;
+  const decoded = decodeCursor<ReportQueueCursor>(cursor);
+  const valid =
+    decoded !== undefined &&
+    typeof decoded.id === "string" &&
+    UUID_PATTERN.test(decoded.id) &&
+    (typeof decoded.ts === "string"
+      ? PG_TIMESTAMP_TEXT.test(decoded.ts)
+      : typeof decoded.createdAt === "string" &&
+        Number.isFinite(Date.parse(decoded.createdAt)));
+  if (!valid) throw new BadRequestException(INVALID_REPORT_CURSOR_MESSAGE);
+  return {
+    id: decoded.id,
+    createdAt: decoded.createdAt,
+    ts: decoded.ts,
+  };
+}
+
+/**
+ * Page size for the report queue: integers within [MIN_LIMIT, MAX_LIMIT];
+ * anything else falls back to the default. The page is fetched with one
+ * extra row, so `limit = MAX_LIMIT` still reports `hasMore` correctly.
+ */
+export function normalizeReportQueueLimit(limit: unknown): number {
+  const value = Number(limit);
+  if (!Number.isInteger(value) || value < PAGINATION.MIN_LIMIT) {
+    return PAGINATION.DEFAULT_LIMIT;
+  }
+  return Math.min(value, PAGINATION.MAX_LIMIT);
+}
+
 /** Persisted in each bulk audit entry's metadata. */
 interface BulkAuditMetadata {
   action: "bulk_resolve";

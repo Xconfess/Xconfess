@@ -152,14 +152,14 @@ export class TransactionBuilderService {
       // A timeout is ambiguous: Horizon may have accepted the transaction
       // before the client lost the response. Reuse the signed transaction's
       // stable hash to check acceptance before submitting it again.
-      if (attempt > 0 && typeof server.getTransaction === 'function') {
+      if (attempt > 0) {
+        let accepted: StellarSDK.Horizon.ServerApi.TransactionRecord | undefined;
         try {
           const transactionHash = transaction.hash().toString('hex');
-          const accepted = await server.getTransaction(transactionHash);
-          if (accepted) {
-            this.logger.log(`Transaction already accepted: ${transactionHash}`);
-            return accepted;
-          }
+          accepted = await server
+            .transactions()
+            .transaction(transactionHash)
+            .call();
         } catch (lookupError: unknown) {
           const status =
             (lookupError as { response?: { status?: number }; status?: number })
@@ -167,6 +167,16 @@ export class TransactionBuilderService {
           if (status !== 404) {
             this.logger.debug('Transaction acceptance lookup failed; retrying submission');
           }
+        }
+        if (accepted) {
+          // Horizon also returns transactions that were included but failed.
+          if (accepted.successful === false) {
+            throw new Error(
+              `Transaction failed on chain (non-retryable): ${accepted.hash}`,
+            );
+          }
+          this.logger.log(`Transaction already accepted: ${accepted.hash}`);
+          return accepted;
         }
       }
 

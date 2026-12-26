@@ -6,7 +6,7 @@ import { NotificationGateway } from '../notifications/gateways/notification.gate
 import { ReactionsGateway } from '../reaction/reactions.gateway';
 import { UserRole } from '../user/entities/user.entity';
 import {
-  createJwtSecretProvider,
+  createJwtModuleSecretProvider,
   DEFAULT_JWT_ROTATION_OVERLAP_SECONDS,
 } from './jwt-secret-rotation';
 
@@ -26,7 +26,7 @@ function configService(values: Record<string, unknown>): ConfigService {
 function buildJwt(values: Record<string, unknown>): JwtService {
   return new JwtService({
     secret: values.JWT_SECRET as string,
-    secretOrKeyProvider: createJwtSecretProvider(configService(values)),
+    secretOrKeyProvider: createJwtModuleSecretProvider(configService(values)),
     signOptions: { expiresIn: '1d' },
   });
 }
